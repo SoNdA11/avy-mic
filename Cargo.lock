@@ -208,6 +208,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "avy-mic-soundboard"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "avy-mic-stream"
 version = "0.1.0"
 dependencies = [

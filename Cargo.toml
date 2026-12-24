@@ -9,6 +9,7 @@ members = [
     "crates/avy-mic-stream",
     "crates/avy-mic-voice",
     "crates/avy-mic-mixer",
+    "crates/avy-mic-soundboard",
 ]
 
 [workspace.package]
@@ -27,6 +28,7 @@ avy-mic-protocol = { path = "crates/avy-mic-protocol" }
 avy-mic-stream = { path = "crates/avy-mic-stream" }
 avy-mic-voice = { path = "crates/avy-mic-voice" }
 avy-mic-mixer = { path = "crates/avy-mic-mixer" }
+avy-mic-soundboard = { path = "crates/avy-mic-soundboard" }
 aes-gcm = "0.10"
 clap = { version = "4", features = ["derive"] }
 cpal = { version = "0.18", features = ["pipewire"] }

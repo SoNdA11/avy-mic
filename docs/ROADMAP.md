@@ -11,10 +11,11 @@ Phases 0, 1, 2 and 3 are complete.
 | 1 | Core foundation | Completed |
 | 2 | Local audio proof of concept | Completed |
 | 3 | Network streaming | Completed |
-| 4 | Voice Studio | Next |
-| 5 | Mixer and routing | Pending |
-| 6 | Soundboard | Pending |
-| 7 | Android application | Pending |
+| 4 | Voice Studio | Completed |
+| 5 | Mixer and routing | Completed |
+| 6 | Soundboard | Completed |
+| 7 | Android application | In progress |
+| 8 | Linux integration (PipeWire, virtual microphone) | Pending |
 | 8 | Linux integration (PipeWire, virtual microphone) | Pending |
 | 9 | Windows proof of concept (virtual microphone driver) | Pending |
 | 10 | Desktop application | Pending |
@@ -97,6 +98,30 @@ authenticated blocks over 6 s to desktop playback with no drops. The emulator
 microphone was near-silent, so physical Android device capture, acoustic
 content and real-LAN jitter remain unvalidated; no jitter buffer, Opus/FEC/PLC
 or forward secrecy is included.
+
+## Completed — Phase 4
+
+- [x] `avy-mic-voice`: voice analysis, DSP primitives (HPF, compressor, limiter,
+      noise gate), per-profile chains, deterministic adaptive controller, voice
+      features, de-esser, noise suppression stub and NS evaluation.
+- [x] `avy-mic-mixer`: channels with gain/mute/solo, per-destination routing
+      (virtual mic / local / both), peak metering.
+- [x] `avy-mic-soundboard`: in-memory sounds, pads with trigger modes
+      (one-shot/hold/loop), per-pad gain and destination routing, mixing into
+      independent destinations, separate from voice processing.
+- [x] CLI: `receive` integrates jitter buffer + mixer + soundboard with
+      control-message handling and stream stats.
+- [x] CLI: `soundboard-play` plays a generated tone through the soundboard engine.
+
+## In progress — Phase 7 (Android application)
+
+- [x] `MicForegroundService` with microphone foreground type and continuous
+      notification; `MainActivity` wired to Start/Stop the service.
+- [ ] APK build verification blocked by environment: only JDK 11 and JDK 27
+      installed; AGP 8.13/Gradle 8.14/Kotlin 2.2 require JDK 17+ (JDK 21
+      previously used is no longer available).
+- [ ] Remote soundboard UI trigger messages, reconnection, and instrumentation
+      tests pending.
 
 ## Top risks and blockers
 

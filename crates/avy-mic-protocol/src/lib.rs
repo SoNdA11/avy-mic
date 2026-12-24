@@ -12,6 +12,7 @@
 #![warn(missing_docs)]
 
 mod audio;
+mod control;
 mod crypto;
 mod error;
 mod handshake;
@@ -19,6 +20,7 @@ mod pcm;
 mod token;
 
 pub use audio::{MediaReceiver, MediaSender, ReceivedBlock};
+pub use control::ControlMessage;
 pub use error::ProtocolError;
 pub use handshake::{ClientHandshake, ServerAcceptance, ServerHandshake};
 pub use pcm::{decode_pcm16, encode_pcm16};
@@ -34,6 +36,15 @@ pub const PACKET_HELLO: u8 = 1;
 pub const PACKET_ACCEPT: u8 = 2;
 /// Packet type for an encrypted audio block.
 pub const PACKET_AUDIO: u8 = 3;
+/// Packet type for a control message (soundboard trigger).
+pub const PACKET_CONTROL: u8 = 4;
+
+/// Control action: play a pad.
+pub const CONTROL_PLAY: u8 = 1;
+/// Control action: stop a pad.
+pub const CONTROL_STOP: u8 = 2;
+/// Control action: stop all pads.
+pub const CONTROL_STOP_ALL: u8 = 3;
 
 /// Codec identifier for mono 16-bit little-endian PCM.
 pub const CODEC_PCM16: u8 = 0;

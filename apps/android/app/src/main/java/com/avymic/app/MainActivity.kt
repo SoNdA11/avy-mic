@@ -1,6 +1,7 @@
 package com.avymic.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -32,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
@@ -53,15 +55,25 @@ private fun AvyMicApp() {
     var token by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Idle") }
     var startRequested by remember { mutableStateOf(false) }
-    val activeStreamer = remember { mutableStateOf<MicStreamer?>(null) }
+    val serviceRunning by remember { mutableStateOf(false) }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
             startRequested = true
         } else {
             status = "Microphone permission denied"
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startRequested = true
+        } else {
+            status = "Notification permission denied"
         }
     }
 
@@ -77,13 +89,27 @@ private fun AvyMicApp() {
             status = "Enter a valid UDP port (1-65535)"
             return@LaunchedEffect
         }
+        val micPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        )
+        val notificationPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        )
+        if (micPermission != PackageManager.PERMISSION_GRANTED) {
+            status = "Requesting microphone permission..."
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return@LaunchedEffect
+        }
+        if (notificationPermission != PackageManager.PERMISSION_GRANTED) {
+            status = "Requesting notification permission..."
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return@LaunchedEffect
+        }
         try {
-            val streamer = MicStreamer(host.trim(), parsedPort, token) { message ->
-                status = message
-            }
-            streamer.start()
-            activeStreamer.value = streamer
-            status = "Starting..."
+            MicForegroundService.start(context, host.trim(), parsedPort, token)
+            status = "Starting streaming service..."
         } catch (error: Exception) {
             status = "Error: ${error.message ?: error.javaClass.simpleName}"
         }
@@ -91,7 +117,7 @@ private fun AvyMicApp() {
 
     DisposableEffect(Unit) {
         onDispose {
-            activeStreamer.value?.stop()
+            MicForegroundService.stop(context)
         }
     }
 
@@ -112,7 +138,7 @@ private fun AvyMicApp() {
                 onValueChange = { host = it },
                 label = { Text("Desktop host") },
                 singleLine = true,
-                enabled = activeStreamer.value == null,
+                enabled = !serviceRunning,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -120,7 +146,7 @@ private fun AvyMicApp() {
                 onValueChange = { port = it },
                 label = { Text("UDP port") },
                 singleLine = true,
-                enabled = activeStreamer.value == null,
+                enabled = !serviceRunning,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -129,44 +155,35 @@ private fun AvyMicApp() {
                 onValueChange = { token = it },
                 label = { Text("Session token (64 hex characters)") },
                 singleLine = true,
-                enabled = activeStreamer.value == null,
+                enabled = !serviceRunning,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = {
-                        val permission = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO,
-                        )
-                        if (permission == PackageManager.PERMISSION_GRANTED) {
-                            startRequested = true
-                        } else {
-                            status = "Requesting microphone permission..."
-                            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
+                        startRequested = true
                     },
-                    enabled = activeStreamer.value == null,
+                    enabled = !serviceRunning,
                 ) {
                     Text("Start")
                 }
                 OutlinedButton(
                     onClick = {
-                        activeStreamer.value?.stop()
-                        activeStreamer.value = null
+                        MicForegroundService.stop(context)
                         status = "Stopping..."
                     },
-                    enabled = activeStreamer.value != null,
+                    enabled = serviceRunning,
                 ) {
                     Text("Stop")
                 }
             }
             Text(status, style = MaterialTheme.typography.bodyMedium)
             Text(
-                "Capture runs only in the foreground. The token and derived keys stay in memory and are not saved; enter a new token for each session.",
+                "Capture runs in a foreground service while streaming. The token and derived keys stay in memory and are not saved; enter a new token for each session.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
     }
 }
+EOF

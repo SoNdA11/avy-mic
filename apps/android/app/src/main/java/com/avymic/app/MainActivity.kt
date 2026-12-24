@@ -8,12 +8,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -56,6 +56,37 @@ private fun AvyMicApp() {
     var status by remember { mutableStateOf("Idle") }
     var startRequested by remember { mutableStateOf(false) }
     val serviceRunning by remember { mutableStateOf(false) }
+    var soundboardClient by remember { mutableStateOf<SoundboardClient?>(null) }
+    var remoteStatus by remember { mutableStateOf("Idle") }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startRequested = true
+        } else {
+            status = "Microphone permission denied"
+        }
+    }
+
+    fun launchSoundboardClient() {
+        if (host.isBlank()) {
+            remoteStatus = "Enter the desktop host address"
+            return
+        }
+        val parsedPort = port.toIntOrNull()
+        if (parsedPort == null || parsedPort !in 1..65535) {
+            remoteStatus = "Enter a valid UDP port (1-65535)"
+            return
+        }
+        try {
+            soundboardClient?.close()
+            soundboardClient = SoundboardClient(host.trim(), parsedPort)
+            remoteStatus = "Soundboard ready"
+        } catch (error: Exception) {
+            remoteStatus = "Error: ${error.message ?: error.javaClass.simpleName}"
+        }
+    }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -118,6 +149,7 @@ private fun AvyMicApp() {
     DisposableEffect(Unit) {
         onDispose {
             MicForegroundService.stop(context)
+            soundboardClient?.close()
         }
     }
 
@@ -179,6 +211,41 @@ private fun AvyMicApp() {
                 }
             }
             Text(status, style = MaterialTheme.typography.bodyMedium)
+            Text("Soundboard (remote control)", style = MaterialTheme.typography.titleSmall)
+            OutlinedButton(
+                onClick = { launchSoundboardClient() },
+            ) {
+                Text("Init soundboard")
+            }
+            OutlinedTextField(
+                value = "pad1",
+                onValueChange = {},
+                label = { Text("Pad id") },
+                singleLine = true,
+                enabled = false,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = { soundboardClient?.sendPlay("pad1"); remoteStatus = "Sent play pad1" },
+                    enabled = soundboardClient != null,
+                ) {
+                    Text("Play pad1")
+                }
+                OutlinedButton(
+                    onClick = { soundboardClient?.sendStop("pad1"); remoteStatus = "Sent stop pad1" },
+                    enabled = soundboardClient != null,
+                ) {
+                    Text("Stop pad1")
+                }
+                OutlinedButton(
+                    onClick = { soundboardClient?.sendStopAll(); remoteStatus = "Sent stop all" },
+                    enabled = soundboardClient != null,
+                ) {
+                    Text("Stop all")
+                }
+            }
+            Text(remoteStatus, style = MaterialTheme.typography.bodySmall)
             Text(
                 "Capture runs in a foreground service while streaming. The token and derived keys stay in memory and are not saved; enter a new token for each session.",
                 style = MaterialTheme.typography.bodySmall,

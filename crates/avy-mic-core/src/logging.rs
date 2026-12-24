@@ -20,6 +20,7 @@ pub enum LoggingError {
 pub fn init_logging(config: &LoggingConfig) -> Result<(), LoggingError> {
     tracing_subscriber::fmt()
         .with_max_level(to_tracing_level(config.level))
+        .with_writer(std::io::stderr)
         .try_init()
         .map_err(|_| LoggingError::AlreadyInitialized)
 }

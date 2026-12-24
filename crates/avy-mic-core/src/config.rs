@@ -6,12 +6,9 @@
 use avy_mic_audio::SampleRate;
 use serde::{Deserialize, Serialize};
 
-use crate::error::ConfigError;
+pub use avy_mic_audio::{MAX_FRAMES_PER_BLOCK, MIN_FRAMES_PER_BLOCK};
 
-/// Lowest supported number of frames per processing block.
-pub const MIN_FRAMES_PER_BLOCK: u32 = 16;
-/// Highest supported number of frames per processing block.
-pub const MAX_FRAMES_PER_BLOCK: u32 = 8_192;
+use crate::error::ConfigError;
 
 /// Maximum log level emitted by the engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -1,0 +1,14 @@
+[package]
+name = "avy-mic-audio-io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+avy-mic-audio.workspace = true
+cpal.workspace = true
+crossbeam-queue.workspace = true
+thiserror.workspace = true

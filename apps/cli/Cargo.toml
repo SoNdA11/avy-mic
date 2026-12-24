@@ -1,0 +1,18 @@
+[package]
+name = "avy-mic-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "avy-mic"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+avy-mic-audio.workspace = true
+avy-mic-audio-io.workspace = true
+avy-mic-core.workspace = true
+clap.workspace = true

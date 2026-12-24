@@ -15,6 +15,10 @@ pub const MIN_SAMPLE_RATE: u32 = 8_000;
 pub const MAX_SAMPLE_RATE: u32 = 384_000;
 /// Highest supported number of channels.
 pub const MAX_CHANNELS: u16 = 32;
+/// Lowest supported number of frames per processing block.
+pub const MIN_FRAMES_PER_BLOCK: u32 = 16;
+/// Highest supported number of frames per processing block.
+pub const MAX_FRAMES_PER_BLOCK: u32 = 8_192;
 
 /// Audio sample rate in hertz, validated to [`MIN_SAMPLE_RATE`]`..=`[`MAX_SAMPLE_RATE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 # Roadmap
 
-Current milestone: **Phase 2 — Local audio proof of concept**
-Phase 0 and Phase 1 are complete.
+Current milestone: **Phase 3 — Network streaming** (planning)
+Phases 0, 1 and 2 are complete.
 
 ## Phases
 
@@ -9,8 +9,8 @@ Phase 0 and Phase 1 are complete.
 | --- | --- | --- |
 | 0 | Repository assessment | Completed |
 | 1 | Core foundation | Completed |
-| 2 | Local audio proof of concept | Next |
-| 3 | Network streaming | Pending |
+| 2 | Local audio proof of concept | Completed |
+| 3 | Network streaming | Next |
 | 4 | Voice Studio | Pending |
 | 5 | Mixer and routing | Pending |
 | 6 | Soundboard | Pending |
@@ -32,28 +32,46 @@ Order may change based on technical risk and dependencies.
 - [x] `avy-mic-core`: TOML `AppConfig` (logging and audio sections), strict field
       validation, typed `ConfigError`.
 - [x] `avy-mic-core`: tracing-based `init_logging` with typed `LoggingError`.
-- [x] Tests (17) and CI workflow (formatting, clippy, tests, dependency audit).
+- [x] Tests and CI workflow (formatting, clippy, tests, dependency audit).
 - [x] `AGENTS.md`, `README.md`, `PROJECT_CONTEXT.md`, `ROADMAP.md`, ADR 0001.
 
 Acceptance criteria met: workspace builds, tests pass, public contracts are
 coherent, no unnecessary crates, verification commands pass.
 
-## Phase 2 — Local audio proof of concept (next)
+## Completed — Phase 2
 
-- [ ] Evaluate audio I/O access on Linux (CPAL candidate, PipeWire target) and
-      record the decision in an ADR.
-- [ ] Enumerate input and output devices.
-- [ ] Capture microphone audio into fixed-size float32 blocks.
-- [ ] Process blocks in the callback with no heap allocation and no blocking.
-- [ ] Play processed audio locally.
-- [ ] Provide diagnostics: sample rate, buffer size, latency, underruns.
-- [ ] Document hardware, measurements and limitations.
+- [x] Evaluate audio I/O access on Linux (CPAL 0.18 native PipeWire host primary,
+      ALSA fallback; `crossbeam-queue` for the bounded FIFO) and record the
+      decision in ADR 0002.
+- [x] Enumerate input and output devices (`avy-mic devices`, host selection,
+      default markers and formats).
+- [x] Capture microphone audio into fixed-size float32 blocks (capture callback
+      assembles preallocated 480-frame blocks regardless of backend callback
+      size).
+- [x] Process blocks in the callback with no heap allocation and no blocking
+      (preallocated block buffer, gain/clamp, lock-free queue, relaxed atomics).
+- [x] Play processed audio locally (mono duplicated to device channels, sample
+      format conversion across CPAL formats, underrun silence).
+- [x] Provide diagnostics: sample rate, buffer size, callback block sizes,
+      processed blocks, underruns/drops/clipping, buffered-frame/latency
+      estimate, callback timing, peak/RMS levels, stream errors.
+- [x] Document hardware, measurements and limitations in
+      `docs/development/phase2-local-audio.md`.
+- [x] Tests (32 total across workspace) and CLI commands `devices` / `monitor`.
 
-Acceptance criteria:
+Acceptance criteria met: Local capture -> processing -> playback demonstrated on
+Linux (PipeWire loopback with injected tone, gain and clipping verified; ALSA
+host startup verified); no uncontrolled allocations in the processing path by
+construction and unit-tested block assembly; basic diagnostics available.
+Measurements are software-side (buffer estimate and callback timing), not
+hardware round-trip latency.
 
-- Local capture -> processing -> playback demonstrated on Linux.
-- No uncontrolled allocations in the processing path.
-- Basic diagnostics available.
+## Phase 3 — Network streaming (next)
+
+- [ ] Evaluate transport, codec and threat model; record ADRs.
+- [ ] Define protocol framing for PCM/processed blocks.
+- [ ] Android capture -> Linux desktop playback proof of concept.
+- [ ] Authenticated session setup (no unauthenticated remote microphone).
 
 ## Top risks and blockers
 
@@ -66,4 +84,8 @@ Acceptance criteria:
   quality/latency/CPU comparison.
 - Transport, codec and threat model decisions are pending (ADRs required).
 - Frontend tooling for Tauri/React/TypeScript is not selected yet.
-- No reproducible audio fixtures or benchmark harness exists yet.
+- No resampling in the engine yet; devices fixed to non-engine rates are
+  rejected.
+- No acoustic/hardware round-trip latency measurement exists yet.
+- No reproducible audio fixtures shared across machines or benchmark harness
+  exists yet.

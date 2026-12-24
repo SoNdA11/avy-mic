@@ -187,6 +187,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "avy-mic-mixer"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "avy-mic-protocol"
 version = "0.1.0"
 dependencies = [
@@ -204,6 +211,15 @@ name = "avy-mic-stream"
 version = "0.1.0"
 dependencies = [
  "avy-mic-protocol",
+ "crossbeam-queue",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "avy-mic-voice"
+version = "0.1.0"
+dependencies = [
+ "serde",
  "thiserror 2.0.24",
 ]
 

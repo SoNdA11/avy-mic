@@ -12,7 +12,7 @@ use avy_mic_audio_io::{
 };
 use avy_mic_core::{LogLevel, LoggingConfig, init_logging};
 use avy_mic_protocol::{FRAMES_PER_BLOCK, SAMPLE_RATE_HZ, SessionToken};
-use avy_mic_stream::{ReceiverStats, StreamReceiver, StreamSender};
+use avy_mic_stream::{JitterBuffer, ReceiverStats, StreamReceiver, StreamSender};
 use clap::Args;
 
 use crate::LogLevelArg;
@@ -124,6 +124,7 @@ pub fn run_receive(args: ReceiveArgs) -> Result<(), Box<dyn std::error::Error>> 
     );
 
     let producer = session.producer();
+    let jitter = JitterBuffer::new(args.ring_blocks as usize * FRAMES_PER_BLOCK);
     let started = Instant::now();
     let interval = Duration::from_millis(args.stats_interval_ms);
     let mut next_report = interval;
@@ -147,7 +148,16 @@ pub fn run_receive(args: ReceiveArgs) -> Result<(), Box<dyn std::error::Error>> 
         }
 
         if let Some(block) = receiver.poll(poll_timeout)? {
-            let _ = producer.push_block(&block.samples);
+            for &s in &block.samples {
+                let _ = jitter.push(s);
+            }
+            while jitter.len() >= FRAMES_PER_BLOCK {
+                let mut buf = [0.0f32; FRAMES_PER_BLOCK];
+                for slot in &mut buf {
+                    *slot = jitter.pop().unwrap_or(0.0);
+                }
+                let _ = producer.push_block(&buf);
+            }
         }
 
         let elapsed = started.elapsed();

@@ -9,9 +9,11 @@
 #![warn(missing_docs)]
 
 mod error;
+mod jitter;
 mod receiver;
 mod sender;
 
 pub use error::StreamError;
+pub use jitter::JitterBuffer;
 pub use receiver::{ReceiverStats, StreamReceiver};
 pub use sender::StreamSender;

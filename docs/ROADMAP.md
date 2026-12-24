@@ -1,6 +1,6 @@
 # Roadmap
 
-Current milestone: **Phase 4 — Voice Studio** (not started; planning)
+Current milestone: **Phase 4 — Voice Studio** (in progress).
 Phases 0, 1, 2 and 3 are complete.
 
 ## Phases

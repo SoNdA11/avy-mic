@@ -8,5 +8,6 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+crossbeam-queue.workspace = true
 avy-mic-protocol.workspace = true
 thiserror.workspace = true

@@ -1,6 +1,6 @@
 # Roadmap
 
-Current milestone: **Phase 7 — Android application** (not started; planning).
+Current milestone: **Phase 7 — Android application** (in progress).
 Phases 0, 1, 2 and 3 are complete.
 
 ## Phases

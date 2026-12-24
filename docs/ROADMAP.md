@@ -1,6 +1,6 @@
 # Roadmap
 
-Current milestone: **Phase 5 — Mixer and routing** (in progress).
+Current milestone: **Phase 7 — Android application** (not started; planning).
 Phases 0, 1, 2 and 3 are complete.
 
 ## Phases

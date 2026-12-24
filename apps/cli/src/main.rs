@@ -36,6 +36,8 @@ enum Command {
     Receive(stream::ReceiveArgs),
     /// Send a test tone as an authenticated audio stream
     SendTest(stream::SendTestArgs),
+    /// Play a generated tone through the soundboard engine to a device
+    SoundboardPlay(stream::SoundboardPlayArgs),
 }
 
 #[derive(Args)]
@@ -103,6 +105,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Token(args) => stream::run_token(args),
         Command::Receive(args) => stream::run_receive(args),
         Command::SendTest(args) => stream::run_send_test(args),
+        Command::SoundboardPlay(args) => stream::run_soundboard_play(args),
     }
 }
 

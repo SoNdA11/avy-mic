@@ -13,6 +13,7 @@ use avy_mic_audio_io::{
 use avy_mic_core::{LogLevel, LoggingConfig, init_logging};
 use avy_mic_mixer::{Destination, Mixer, PeakMeter};
 use avy_mic_protocol::{FRAMES_PER_BLOCK, SAMPLE_RATE_HZ, SessionToken};
+use avy_mic_soundboard::{Sound, SoundDestination, Soundboard, TriggerMode};
 use avy_mic_stream::{JitterBuffer, ReceiverStats, StreamReceiver, StreamSender};
 use clap::Args;
 
@@ -82,6 +83,145 @@ pub struct SendTestArgs {
     /// Handshake timeout in milliseconds
     #[arg(long, default_value_t = 3_000)]
     handshake_timeout_ms: u64,
+}
+
+/// Play a generated tone through the soundboard engine to a playback device.
+#[derive(Args)]
+pub struct SoundboardPlayArgs {
+    /// Tone frequency in hertz (below Nyquist)
+    #[arg(long, default_value_t = 1000.0)]
+    tone_hz: f32,
+    /// Peak level in dBFS (must be zero or negative)
+    #[arg(long, default_value_t = -12.0, allow_negative_numbers = true)]
+    level_dbfs: f32,
+    /// Frames per block
+    #[arg(long, default_value_t = 480)]
+    frames_per_block: u32,
+    /// Loop the sound
+    #[arg(long)]
+    loop_mode: bool,
+    /// Stop after this many milliseconds instead of running until Ctrl-C
+    #[arg(long)]
+    duration_ms: Option<u64>,
+    /// Host to use, for example `pipewire` or `alsa`
+    #[arg(long)]
+    host: Option<String>,
+    /// Output device identifier (`<host>:<device>`)
+    #[arg(long)]
+    output: Option<String>,
+    /// Interval between diagnostic lines in milliseconds; 0 prints only the final summary
+    #[arg(long, default_value_t = 1_000)]
+    stats_interval_ms: u64,
+}
+
+/// Starts a soundboard playback and streams the mixed output to a device.
+pub fn run_soundboard_play(args: SoundboardPlayArgs) -> Result<(), Box<dyn std::error::Error>> {
+    init_logging(&LoggingConfig {
+        level: LogLevel::Warn,
+    })?;
+
+    if !args.tone_hz.is_finite()
+        || args.tone_hz <= 0.0
+        || args.tone_hz >= SAMPLE_RATE_HZ as f32 / 2.0
+    {
+        return Err(invalid_input(
+            "tone frequency must be finite and between 0 and 24 kHz",
+        ));
+    }
+    if !args.level_dbfs.is_finite() || args.level_dbfs > 0.0 {
+        return Err(invalid_input(
+            "level must be finite and zero or negative dBFS",
+        ));
+    }
+    if args.frames_per_block == 0 {
+        return Err(invalid_input("frames_per_block must be non-zero"));
+    }
+
+    let tone = 10.0_f32.powf(args.level_dbfs / 20.0);
+    let phase_step = args.tone_hz / SAMPLE_RATE_HZ as f32;
+    let samples: Vec<f32> = (0..args.frames_per_block as usize)
+        .map(|i| (std::f32::consts::TAU * phase_step * i as f32).sin() * tone)
+        .collect();
+
+    let mut soundboard = Soundboard::new();
+    soundboard
+        .register_sound(Sound {
+            id: "beep".into(),
+            label: "Tone".into(),
+            category: "test".into(),
+            samples,
+            sample_rate: SAMPLE_RATE_HZ,
+            volume: 1.0,
+        })
+        .unwrap();
+    soundboard.add_pad("pad1", "beep").unwrap();
+    if args.loop_mode {
+        soundboard.set_mode("pad1", TriggerMode::Looping)?;
+    }
+    soundboard.set_destination("pad1", SoundDestination::Local)?;
+
+    let config = PlaybackConfig {
+        host: args.host,
+        output: args
+            .output
+            .map_or(DeviceSelection::Default, DeviceSelection::id),
+        sample_rate: SampleRate::HZ_48K,
+        frames_per_block: args.frames_per_block,
+        ring_blocks: 8,
+        prefill_blocks: 2,
+    };
+    let session = PlaybackSession::start(config)?;
+    print_playback_info(session.info());
+
+    let producer = session.producer();
+    let block_frames = args.frames_per_block as usize;
+    let started = Instant::now();
+    let interval = Duration::from_millis(args.stats_interval_ms);
+    let deadline = args.duration_ms.map(Duration::from_millis);
+    let mut next_report = interval;
+    let block_duration =
+        Duration::from_nanos(block_frames as u64 * 1_000_000_000 / u64::from(SAMPLE_RATE_HZ));
+    let mut next_send = Duration::ZERO;
+
+    soundboard.play("pad1")?;
+
+    loop {
+        let elapsed = started.elapsed();
+        if let Some(deadline) = deadline {
+            if elapsed >= deadline {
+                break;
+            }
+            if next_send >= deadline {
+                std::thread::sleep(deadline - elapsed);
+                break;
+            }
+        }
+        if elapsed < next_send {
+            std::thread::sleep(next_send - elapsed);
+        }
+
+        let mix = soundboard.mix_block(block_frames);
+        let _ = producer.push_block(&mix.local);
+        if args.loop_mode {
+            soundboard.play("pad1")?;
+        } else if !soundboard.is_any_playing() {
+            break;
+        }
+        next_send = next_send.saturating_add(block_duration);
+
+        let elapsed = started.elapsed();
+        if !interval.is_zero() && elapsed >= next_report {
+            println!(
+                "soundboard t={:.2}s playing={} frames={}",
+                elapsed.as_secs_f64(),
+                soundboard.is_any_playing(),
+                block_frames as u64
+            );
+            next_report = next_report.saturating_add(interval);
+        }
+    }
+
+    Ok(())
 }
 
 /// Generates a token, optionally writes it to a new file and prints it.

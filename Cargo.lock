@@ -171,6 +171,7 @@ dependencies = [
  "avy-mic-core",
  "avy-mic-mixer",
  "avy-mic-protocol",
+ "avy-mic-soundboard",
  "avy-mic-stream",
  "clap",
 ]

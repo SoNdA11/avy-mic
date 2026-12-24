@@ -11,6 +11,7 @@ use avy_mic_audio_io::{
     DeviceSelection, MonitorSnapshot, PlaybackConfig, PlaybackInfo, PlaybackSession,
 };
 use avy_mic_core::{LogLevel, LoggingConfig, init_logging};
+use avy_mic_mixer::{Destination, Mixer, PeakMeter};
 use avy_mic_protocol::{FRAMES_PER_BLOCK, SAMPLE_RATE_HZ, SessionToken};
 use avy_mic_stream::{JitterBuffer, ReceiverStats, StreamReceiver, StreamSender};
 use clap::Args;
@@ -125,6 +126,8 @@ pub fn run_receive(args: ReceiveArgs) -> Result<(), Box<dyn std::error::Error>> 
 
     let producer = session.producer();
     let jitter = JitterBuffer::new(args.ring_blocks as usize * FRAMES_PER_BLOCK);
+    let mut mixer = Mixer::new(1);
+    mixer.channel_mut(0).expect("channel 0 exists").destination = Destination::Local;
     let started = Instant::now();
     let interval = Duration::from_millis(args.stats_interval_ms);
     let mut next_report = interval;
@@ -152,17 +155,27 @@ pub fn run_receive(args: ReceiveArgs) -> Result<(), Box<dyn std::error::Error>> 
                 let _ = jitter.push(s);
             }
             while jitter.len() >= FRAMES_PER_BLOCK {
-                let mut buf = [0.0f32; FRAMES_PER_BLOCK];
-                for slot in &mut buf {
+                let mut net_buf = [0.0f32; FRAMES_PER_BLOCK];
+                for slot in &mut net_buf {
                     *slot = jitter.pop().unwrap_or(0.0);
                 }
-                let _ = producer.push_block(&buf);
+                let mut local_out = [0.0f32; FRAMES_PER_BLOCK];
+                let mut _vm_out = [0.0f32; FRAMES_PER_BLOCK];
+                mixer.mix(&[&net_buf], &mut _vm_out, &mut local_out);
+                let _ = producer.push_block(&local_out);
             }
         }
 
         let elapsed = started.elapsed();
         if !interval.is_zero() && elapsed >= next_report {
-            print_stream_stats("stats", elapsed, &session.snapshot(), &receiver.stats());
+            print_stream_stats(
+                "stats",
+                elapsed,
+                &session.snapshot(),
+                &receiver.stats(),
+                mixer.virtual_mic_meter(),
+                mixer.local_meter(),
+            );
             next_report = next_report.saturating_add(interval);
         }
     }
@@ -172,6 +185,8 @@ pub fn run_receive(args: ReceiveArgs) -> Result<(), Box<dyn std::error::Error>> 
         started.elapsed(),
         &session.snapshot(),
         &receiver.stats(),
+        mixer.virtual_mic_meter(),
+        mixer.local_meter(),
     );
     Ok(())
 }
@@ -347,10 +362,12 @@ fn print_stream_stats(
     elapsed: Duration,
     snapshot: &MonitorSnapshot,
     stats: &ReceiverStats,
+    virtual_mic_peak: PeakMeter,
+    local_peak: PeakMeter,
 ) {
     let output = &snapshot.output;
     println!(
-        "{label} t={:.2}s rx[datagrams={} hello={} accepted={} handshake_fail={} audio_pkts={} frames={} auth_fail={} replay={} invalid={} unauthorized={} lost={} seq={}] out[cb={} frames={} played={} underrun={} clipped={} blk={}..{} peak={:.2}dBFS rms={:.2}dBFS cb_avg={:.3}ms cb_max={:.3}ms] pushed={} dropped={} buffered={} frames ({:.2} ms) stream_errors={}",
+        "{label} t={:.2}s rx[datagrams={} hello={} accepted={} handshake_fail={} audio_pkts={} frames={} auth_fail={} replay={} invalid={} unauthorized={} lost={} seq={}] out[cb={} frames={} played={} underrun={} clipped={} blk={}..{} peak={:.2}dBFS rms={:.2}dBFS cb_avg={:.3}ms cb_max={:.3}ms] pushed={} dropped={} buffered={}         frames ({:.2} ms) stream_errors={} mixer_vm={:.2}dBFS mixer_local={:.2}dBFS]",
         elapsed.as_secs_f64(),
         stats.datagrams,
         stats.handshake_packets,
@@ -380,6 +397,8 @@ fn print_stream_stats(
         snapshot.buffered_frames,
         snapshot.buffered_latency.as_secs_f64() * 1_000.0,
         snapshot.stream_errors,
+        virtual_mic_peak.peak_dbfs,
+        local_peak.peak_dbfs,
     );
 }
 

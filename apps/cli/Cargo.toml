@@ -17,4 +17,5 @@ avy-mic-audio-io.workspace = true
 avy-mic-core.workspace = true
 avy-mic-protocol.workspace = true
 avy-mic-stream.workspace = true
+avy-mic-mixer.workspace = true
 clap.workspace = true

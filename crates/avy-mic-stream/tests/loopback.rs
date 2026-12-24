@@ -72,6 +72,8 @@ fn handshake_and_audio_blocks_flow_over_loopback() {
             unauthorized_peer_packets: 0,
             lost_packets: 0,
             last_sequence: 2,
+            control_packets: 0,
+            control_actions: 0,
         }
     );
 }

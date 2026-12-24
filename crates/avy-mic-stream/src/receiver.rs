@@ -5,8 +5,8 @@ use std::net::{SocketAddr, UdpSocket};
 use std::time::Duration;
 
 use avy_mic_protocol::{
-    FRAMES_PER_BLOCK, MAX_PACKET_LEN, MediaReceiver, PACKET_AUDIO, PACKET_HELLO, ProtocolError,
-    ReceivedBlock, ServerHandshake, SessionToken, packet_type,
+    ControlMessage, FRAMES_PER_BLOCK, MAX_PACKET_LEN, MediaReceiver, PACKET_AUDIO, PACKET_CONTROL,
+    PACKET_HELLO, ProtocolError, ReceivedBlock, ServerHandshake, SessionToken, packet_type,
 };
 
 use crate::error::StreamError;
@@ -36,6 +36,10 @@ pub struct ReceiverStats {
     pub unauthorized_peer_packets: u64,
     /// Authenticated sequence gaps counted as lost blocks.
     pub lost_packets: u64,
+    /// Control packets received from the active peer.
+    pub control_packets: u64,
+    /// Control actions executed (play/stop/stop_all).
+    pub control_actions: u64,
     /// Highest sequence number accepted in the active session.
     pub last_sequence: u64,
 }
@@ -53,6 +57,7 @@ pub struct StreamReceiver {
     handshake: ServerHandshake,
     session: Option<ActiveSession>,
     stats: ReceiverStats,
+    control_handler: Option<Box<dyn Fn(ControlMessage) + Send + Sync>>,
 }
 
 impl StreamReceiver {
@@ -67,6 +72,7 @@ impl StreamReceiver {
             handshake: ServerHandshake::new(token),
             session: None,
             stats: ReceiverStats::default(),
+            control_handler: None,
         })
     }
 
@@ -88,6 +94,15 @@ impl StreamReceiver {
     /// Returns the address of the currently authenticated peer, if any.
     pub fn active_peer(&self) -> Option<SocketAddr> {
         self.session.as_ref().map(|session| session.peer)
+    }
+
+    /// Registers a callback invoked for each valid control message from the
+    /// active peer (for example soundboard play/stop triggers).
+    pub fn set_control_handler<F>(&mut self, handler: F)
+    where
+        F: Fn(ControlMessage) + Send + Sync + 'static,
+    {
+        self.control_handler = Some(Box::new(handler));
     }
 
     /// Waits up to `timeout` for one datagram and processes it.
@@ -193,6 +208,24 @@ impl StreamReceiver {
                         Ok(None)
                     }
                 }
+            }
+            PACKET_CONTROL => {
+                let Some(session) = self.session.as_ref() else {
+                    self.stats.unauthorized_peer_packets += 1;
+                    return Ok(None);
+                };
+                if session.peer != peer {
+                    self.stats.unauthorized_peer_packets += 1;
+                    return Ok(None);
+                }
+                self.stats.control_packets += 1;
+                if let Some(message) = ControlMessage::decode(packet) {
+                    self.stats.control_actions += 1;
+                    if let Some(handler) = &self.control_handler {
+                        handler(message);
+                    }
+                }
+                Ok(None)
             }
             _ => {
                 self.stats.invalid_packets += 1;

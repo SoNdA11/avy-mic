@@ -4,6 +4,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use avy_mic_audio::SampleRate;
@@ -268,6 +269,38 @@ pub fn run_receive(args: ReceiveArgs) -> Result<(), Box<dyn std::error::Error>> 
     let jitter = JitterBuffer::new(args.ring_blocks as usize * FRAMES_PER_BLOCK);
     let mut mixer = Mixer::new(1);
     mixer.channel_mut(0).expect("channel 0 exists").destination = Destination::Local;
+    let mut soundboard = Soundboard::new();
+    soundboard
+        .register_sound(Sound {
+            id: "beep".into(),
+            label: "Beep".into(),
+            category: "test".into(),
+            samples: vec![0.5f32; FRAMES_PER_BLOCK],
+            sample_rate: SAMPLE_RATE_HZ,
+            volume: 1.0,
+        })
+        .unwrap();
+    soundboard.add_pad("pad1", "beep").unwrap();
+    soundboard
+        .set_destination("pad1", SoundDestination::Local)
+        .unwrap();
+    let soundboard = Arc::new(Mutex::new(soundboard));
+    let soundboard_cb = soundboard.clone();
+    receiver.set_control_handler(move |message| {
+        let mut sb = soundboard_cb.lock().unwrap();
+        match message.action {
+            avy_mic_protocol::CONTROL_PLAY => {
+                let _ = sb.play(&message.pad_id);
+            }
+            avy_mic_protocol::CONTROL_STOP => {
+                let _ = sb.stop(&message.pad_id);
+            }
+            avy_mic_protocol::CONTROL_STOP_ALL => {
+                sb.stop_all();
+            }
+            _ => {}
+        }
+    });
     let started = Instant::now();
     let interval = Duration::from_millis(args.stats_interval_ms);
     let mut next_report = interval;
@@ -299,9 +332,17 @@ pub fn run_receive(args: ReceiveArgs) -> Result<(), Box<dyn std::error::Error>> 
                 for slot in &mut net_buf {
                     *slot = jitter.pop().unwrap_or(0.0);
                 }
+                let sound_mix = {
+                    let mut sb = soundboard.lock().unwrap();
+                    sb.mix_block(FRAMES_PER_BLOCK)
+                };
+                // Sum network audio + soundboard local output into the playback buffer.
                 let mut local_out = [0.0f32; FRAMES_PER_BLOCK];
                 let mut _vm_out = [0.0f32; FRAMES_PER_BLOCK];
                 mixer.mix(&[&net_buf], &mut _vm_out, &mut local_out);
+                for (out, &snd) in local_out.iter_mut().zip(sound_mix.local.iter()) {
+                    *out = (*out + snd).clamp(-1.0, 1.0);
+                }
                 let _ = producer.push_block(&local_out);
             }
         }
@@ -507,7 +548,7 @@ fn print_stream_stats(
 ) {
     let output = &snapshot.output;
     println!(
-        "{label} t={:.2}s rx[datagrams={} hello={} accepted={} handshake_fail={} audio_pkts={} frames={} auth_fail={} replay={} invalid={} unauthorized={} lost={} seq={}] out[cb={} frames={} played={} underrun={} clipped={} blk={}..{} peak={:.2}dBFS rms={:.2}dBFS cb_avg={:.3}ms cb_max={:.3}ms] pushed={} dropped={} buffered={}         frames ({:.2} ms) stream_errors={} mixer_vm={:.2}dBFS mixer_local={:.2}dBFS]",
+        "{label} t={:.2}s rx[datagrams={} hello={} accepted={} handshake_fail={} audio_pkts={} frames={} auth_fail={} replay={} invalid={} unauthorized={} lost={} seq={} ctrl_pkts={} ctrl_actions={}] out[cb={} frames={} played={} underrun={} clipped={} blk={}..{} peak={:.2}dBFS rms={:.2}dBFS cb_avg={:.3}ms cb_max={:.3}ms] pushed={} dropped={} buffered={} frames ({:.2} ms) stream_errors={} mixer_vm={:.2}dBFS mixer_local={:.2}dBFS]",
         elapsed.as_secs_f64(),
         stats.datagrams,
         stats.handshake_packets,
@@ -537,6 +578,8 @@ fn print_stream_stats(
         snapshot.buffered_frames,
         snapshot.buffered_latency.as_secs_f64() * 1_000.0,
         snapshot.stream_errors,
+        stats.control_packets,
+        stats.control_actions,
         virtual_mic_peak.peak_dbfs,
         local_peak.peak_dbfs,
     );

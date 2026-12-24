@@ -12,6 +12,7 @@ pub mod device;
 pub mod error;
 pub mod monitor;
 mod pipeline;
+pub mod playback;
 
 pub use counters::{InputDiagnostics, MonitorSnapshot, OutputDiagnostics};
 pub use device::{
@@ -20,3 +21,4 @@ pub use device::{
 };
 pub use error::AudioIoError;
 pub use monitor::{DeviceSelection, MonitorConfig, MonitorInfo, MonitorSession};
+pub use playback::{PlaybackConfig, PlaybackInfo, PlaybackProducer, PlaybackSession};

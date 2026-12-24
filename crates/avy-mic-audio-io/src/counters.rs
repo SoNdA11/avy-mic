@@ -169,6 +169,13 @@ impl StreamCounters {
             .fetch_add(to_q32(outcome.sum_squares), Relaxed);
     }
 
+    /// Adds frames pushed by an external producer such as the network
+    /// receiver. Called from the non-real-time network thread.
+    pub(crate) fn record_network_push(&self, pushed_frames: u64, dropped_frames: u64) {
+        self.pushed_frames.fetch_add(pushed_frames, Relaxed);
+        self.dropped_frames.fetch_add(dropped_frames, Relaxed);
+    }
+
     /// Records one backend stream error. Called from the error callback thread.
     pub(crate) fn record_stream_error(&self) {
         self.stream_errors.fetch_add(1, Relaxed);

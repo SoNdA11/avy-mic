@@ -1,7 +1,7 @@
 # Roadmap
 
-Current milestone: **Phase 3 — Network streaming** (planning)
-Phases 0, 1 and 2 are complete.
+Current milestone: **Phase 4 — Voice Studio** (not started; planning)
+Phases 0, 1, 2 and 3 are complete.
 
 ## Phases
 
@@ -10,8 +10,8 @@ Phases 0, 1 and 2 are complete.
 | 0 | Repository assessment | Completed |
 | 1 | Core foundation | Completed |
 | 2 | Local audio proof of concept | Completed |
-| 3 | Network streaming | Next |
-| 4 | Voice Studio | Pending |
+| 3 | Network streaming | Completed |
+| 4 | Voice Studio | Next |
 | 5 | Mixer and routing | Pending |
 | 6 | Soundboard | Pending |
 | 7 | Android application | Pending |
@@ -57,7 +57,7 @@ coherent, no unnecessary crates, verification commands pass.
       estimate, callback timing, peak/RMS levels, stream errors.
 - [x] Document hardware, measurements and limitations in
       `docs/development/phase2-local-audio.md`.
-- [x] Tests (32 total across workspace) and CLI commands `devices` / `monitor`.
+- [x] Tests and CLI commands `devices` / `monitor`.
 
 Acceptance criteria met: Local capture -> processing -> playback demonstrated on
 Linux (PipeWire loopback with injected tone, gain and clipping verified; ALSA
@@ -66,26 +66,56 @@ construction and unit-tested block assembly; basic diagnostics available.
 Measurements are software-side (buffer estimate and callback timing), not
 hardware round-trip latency.
 
-## Phase 3 — Network streaming (next)
+## Completed — Phase 3
 
-- [ ] Evaluate transport, codec and threat model; record ADRs.
-- [ ] Define protocol framing for PCM/processed blocks.
-- [ ] Android capture -> Linux desktop playback proof of concept.
-- [ ] Authenticated session setup (no unauthenticated remote microphone).
+- [x] Evaluate transport, codec and threat model; record ADRs 0003
+      (`0003-transport.md`), 0004 (`0004-codec.md`) and 0005
+      (`0005-threat-model.md`).
+- [x] Define protocol v1 framing for PCM blocks: fixed-size hello/accept/audio
+      packets, token HMAC handshake, HKDF key schedule, AES-256-GCM audio,
+      replay window and PCM16LE conversion (`docs/protocol-v1.md`).
+- [x] Implement `avy-mic-protocol` (pure framing/crypto/PCM/replay) and
+      `avy-mic-stream` (blocking UDP receiver/sender with typed errors and
+      counters).
+- [x] Add playback-only session API in `avy-mic-audio-io` and CLI commands
+      `token`, `receive` and `send-test` (loopback bind by default; token file
+      mode 0600).
+- [x] Android Compose app (`apps/android`) with `AudioRecord` 48 kHz mono PCM16
+      capture, JCA HMAC/HKDF/AES-GCM interop and in-memory token; debug APK
+      builds with Gradle 8.14.3 / AGP 8.13.0 / Kotlin 2.2.20.
+- [x] Verify desktop loopback tone streaming and Android emulator capture ->
+      desktop playback, wrong-token rejection and authentication.
+- [x] Document environment, measurements and limitations in
+      `docs/development/phase3-streaming.md`.
+
+Acceptance criteria met with documented limitations: protocol and session
+authentication are implemented and tested; a 1 kHz -12 dBFS tone streamed from
+the CLI to the desktop loopback sink with output peak -12.00 dBFS and no
+auth/replay/lost/dropped frames; Android emulator capture connected with the
+token, rejected a wrong token (15 failed hellos, no session) and streamed 570
+authenticated blocks over 6 s to desktop playback with no drops. The emulator
+microphone was near-silent, so physical Android device capture, acoustic
+content and real-LAN jitter remain unvalidated; no jitter buffer, Opus/FEC/PLC
+or forward secrecy is included.
 
 ## Top risks and blockers
 
+- Physical Android device capture, background/foreground service behavior and
+  real Wi-Fi/LAN jitter/battery behavior are unvalidated; emulator virtual input
+  was near-silence.
+- UDP path has no jitter buffer, packet loss concealment or FEC; the 8-block
+  playback ring overflowed in one 9 s emulator run (640 frames dropped).
 - Windows virtual microphone driver (WDM/WaveRT, WDK, signing, installation) is
   unvalidated and needs a Windows environment.
 - PipeWire virtual microphone strategy is not investigated yet.
-- Android background capture, foreground service and battery behavior need
-  hardware testing.
 - Noise suppression choice (RNNoise vs WebRTC) needs fixtures and a
   quality/latency/CPU comparison.
-- Transport, codec and threat model decisions are pending (ADRs required).
 - Frontend tooling for Tauri/React/TypeScript is not selected yet.
 - No resampling in the engine yet; devices fixed to non-engine rates are
   rejected.
 - No acoustic/hardware round-trip latency measurement exists yet.
 - No reproducible audio fixtures shared across machines or benchmark harness
   exists yet.
+- Security follow-ups: no forward secrecy/rekeying, no handshake rate limiting,
+  replayed valid hello can reset the active session.
+- Android CI job is defined but has not run on GitHub Actions yet.

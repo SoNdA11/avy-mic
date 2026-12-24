@@ -1,4 +1,6 @@
-//! Command-line front end for local avy-mic audio diagnostics.
+//! Command-line front end for avy-mic audio diagnostics and local streaming.
+
+mod stream;
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -15,7 +17,7 @@ use clap::{Args, Parser, Subcommand};
 #[command(
     name = "avy-mic",
     version,
-    about = "Local audio device diagnostics and monitor"
+    about = "Audio device diagnostics, local monitor and authenticated network streaming"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -28,6 +30,12 @@ enum Command {
     Devices(DevicesArgs),
     /// Capture from a microphone and play it back locally with latency diagnostics
     Monitor(MonitorArgs),
+    /// Generate a session token for authenticated streaming
+    Token(stream::TokenArgs),
+    /// Receive an authenticated audio stream and play it on an output device
+    Receive(stream::ReceiveArgs),
+    /// Send a test tone as an authenticated audio stream
+    SendTest(stream::SendTestArgs),
 }
 
 #[derive(Args)]
@@ -92,6 +100,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::Monitor(args) => run_monitor(args),
+        Command::Token(args) => stream::run_token(args),
+        Command::Receive(args) => stream::run_receive(args),
+        Command::SendTest(args) => stream::run_send_test(args),
     }
 }
 

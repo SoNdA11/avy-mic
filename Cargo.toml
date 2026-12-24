@@ -5,6 +5,8 @@ members = [
     "crates/avy-mic-audio",
     "crates/avy-mic-audio-io",
     "crates/avy-mic-core",
+    "crates/avy-mic-protocol",
+    "crates/avy-mic-stream",
 ]
 
 [workspace.package]
@@ -19,11 +21,19 @@ unsafe_code = "deny"
 avy-mic-audio = { path = "crates/avy-mic-audio" }
 avy-mic-audio-io = { path = "crates/avy-mic-audio-io" }
 avy-mic-core = { path = "crates/avy-mic-core" }
+avy-mic-protocol = { path = "crates/avy-mic-protocol" }
+avy-mic-stream = { path = "crates/avy-mic-stream" }
+aes-gcm = "0.10"
 clap = { version = "4", features = ["derive"] }
 cpal = { version = "0.18", features = ["pipewire"] }
 crossbeam-queue = "0.3"
+getrandom = "0.2"
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 thiserror = "2"
 toml = "1"
 tracing = "0.1"

@@ -268,21 +268,24 @@ impl MonitorSession {
     }
 }
 
-struct SelectedStreamConfig {
-    config: StreamConfig,
-    channels: u16,
-    sample_format: SampleFormat,
+pub(crate) struct SelectedStreamConfig {
+    pub(crate) config: StreamConfig,
+    pub(crate) channels: u16,
+    pub(crate) sample_format: SampleFormat,
 }
 
-fn resolve_host(config: &MonitorConfig) -> Result<(Host, HostId), AudioIoError> {
-    if let Some(name) = &config.host {
+pub(crate) fn resolve_host_for(
+    host: Option<&str>,
+    selections: &[&DeviceSelection],
+) -> Result<(Host, HostId), AudioIoError> {
+    if let Some(name) = host {
         let id = parse_host_id(name)?;
         let host = open_host(id)?;
         return Ok((host, id));
     }
 
     let mut explicit_hosts = Vec::new();
-    for selection in [&config.input, &config.output] {
+    for selection in selections {
         if let DeviceSelection::Id(raw) = selection {
             explicit_hosts.push(parse_device_id(raw)?.host());
         }
@@ -291,8 +294,8 @@ fn resolve_host(config: &MonitorConfig) -> Result<(Host, HostId), AudioIoError> 
         Some((first, rest)) if rest.iter().all(|host| host == first) => *first,
         Some(_) => {
             return Err(AudioIoError::DeviceHostMismatch {
-                input: selection_label(&config.input),
-                output: selection_label(&config.output),
+                input: selection_label(selections[0]),
+                output: selection_label(selections[1]),
             });
         }
         None => open_default_host().id(),
@@ -301,7 +304,11 @@ fn resolve_host(config: &MonitorConfig) -> Result<(Host, HostId), AudioIoError> 
     Ok((host, host_id))
 }
 
-fn resolve_device(
+fn resolve_host(config: &MonitorConfig) -> Result<(Host, HostId), AudioIoError> {
+    resolve_host_for(config.host.as_deref(), &[&config.input, &config.output])
+}
+
+pub(crate) fn resolve_device(
     host: &Host,
     host_id: HostId,
     selection: &DeviceSelection,
@@ -347,7 +354,7 @@ fn resolve_device(
     }
 }
 
-fn select_stream_config(
+pub(crate) fn select_stream_config(
     device: &Device,
     direction: StreamDirection,
     sample_rate: u32,
@@ -604,7 +611,7 @@ where
     )
 }
 
-fn build_output_stream(
+pub(crate) fn build_output_stream(
     device: &Device,
     selected: &SelectedStreamConfig,
     queue: Arc<ArrayQueue<f32>>,
@@ -665,28 +672,28 @@ where
     )
 }
 
-fn device_id_or_fallback(device: &Device) -> String {
+pub(crate) fn device_id_or_fallback(device: &Device) -> String {
     device
         .id()
         .map(|id| id.to_string())
         .unwrap_or_else(|_| "<unknown>".to_owned())
 }
 
-fn device_name(device: &Device) -> String {
+pub(crate) fn device_name(device: &Device) -> String {
     device
         .description()
         .map(|description| description.name().to_owned())
         .unwrap_or_else(|_| device_id_or_fallback(device))
 }
 
-fn device_label(device: &Device, selection: &DeviceSelection) -> String {
+pub(crate) fn device_label(device: &Device, selection: &DeviceSelection) -> String {
     match selection {
         DeviceSelection::Default => device_id_or_fallback(device),
         DeviceSelection::Id(id) => id.clone(),
     }
 }
 
-fn selection_label(selection: &DeviceSelection) -> String {
+pub(crate) fn selection_label(selection: &DeviceSelection) -> String {
     match selection {
         DeviceSelection::Default => "<default>".to_owned(),
         DeviceSelection::Id(id) => id.clone(),

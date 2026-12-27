@@ -291,11 +291,9 @@ fn linear_to_dbfs(linear: f32) -> f32 {
 }
 
 fn average_duration(total_nanos: u64, callbacks: u64) -> Duration {
-    if callbacks == 0 {
-        Duration::ZERO
-    } else {
-        Duration::from_nanos(total_nanos / callbacks)
-    }
+    total_nanos
+        .checked_div(callbacks)
+        .map_or(Duration::ZERO, Duration::from_nanos)
 }
 
 fn u32_from_u64(value: u64) -> u32 {

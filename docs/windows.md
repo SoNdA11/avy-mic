@@ -36,7 +36,8 @@ interface, and decide on option 2 in an ADR afterwards.
 
 ## Setup
 
-1. Rust (MSVC toolchain), Visual Studio Build Tools with *Desktop development
+1. Rust 1.90 (MSVC toolchain; the version CI uses, newer Clippy versions report
+   additional lints), Visual Studio Build Tools with *Desktop development
    with C++*, CMake, LLVM, Node.js 22+. WebView2 is part of Windows 11.
 2. `cd apps/desktop`, `npm ci`, `npm run build`.
 3. `cargo test -p avy-mic-protocol -p avy-mic-stream`, then extend to the other

@@ -14,9 +14,13 @@ workspace = true
 [dependencies]
 avy-mic-audio.workspace = true
 avy-mic-audio-io.workspace = true
+avy-mic-codec.workspace = true
 avy-mic-core.workspace = true
+avy-mic-host.workspace = true
 avy-mic-protocol.workspace = true
 avy-mic-stream.workspace = true
-avy-mic-mixer.workspace = true
 avy-mic-soundboard.workspace = true
+avy-mic-voice.workspace = true
 clap.workspace = true
+ctrlc.workspace = true
+thiserror.workspace = true

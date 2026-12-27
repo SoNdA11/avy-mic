@@ -1,6 +1,6 @@
 # ADR 0005: Streaming threat model and authentication
 
-- Status: Accepted
+- Status: Accepted; handshake and control channel superseded by ADR 0009
 - Date: 2026-12-24
 
 ## Context
@@ -71,10 +71,32 @@ assets, trust boundaries, mitigations and residual risks for protocol v1.
   and drops audio from any other address. The CLI binds `127.0.0.1:47800` by
   default; accepting remote peers requires an explicit `--listen 0.0.0.0:47800`
   (or a specific LAN address). No default remote microphone endpoint exists.
+- **Handshake admission control and replay protection:** `StreamReceiver`
+  applies per-source-IP and global token buckets before HMAC verification
+  (defaults: burst 8 and 4 hellos/s per IP, burst 64 and 16 hellos/s globally,
+  at most 32 tracked source IPs), dropping excess packets as
+  `handshake_rate_limited`. It keeps an LRU-bounded cache of the last 64
+  accepted handshakes (client nonce, source address and accept packet). A
+  retransmitted hello from the same address is answered with the cached accept
+  without replacing the session, so a lost `ACCEPT` does not reset audio or
+  discard the derived key; a cached nonce arriving from another address is
+  rejected as `handshake_replays`. Each newly accepted handshake increments
+  `session_epoch` and derives a 16-hex-character diagnostic `session_id` from
+  the two nonces; neither field is on the wire or used in key derivation.
+  Legitimate reconnect and Android's 5 s session refresh with a fresh nonce
+  still replace the active session. The wire format and key schedule are
+  unchanged.
+- **Soundboard control:** protocol v1 `CONTROL` packets are unauthenticated and
+  accepted only from the active session peer address; the Android app sends
+  them through the active streaming socket. Authentication of control
+  messages is deferred follow-up work.
 - **Android packet path:** uses the platform `HmacSHA256` and
   `AES/GCM/NoPadding` providers with the same HKDF construction and wire layout
   as the Rust protocol crate; interoperability is exercised by the emulator
-  handshake/stream test against the Rust receiver.
+  handshake/stream test and by the instrumentation test against an in-process
+  fake server. Capture runs in a microphone foreground service so streaming
+  continues while the activity is backgrounded; the client refreshes the
+  handshake every 5 s and reconnects with exponential backoff on failures.
 
 ## Residual risks and limitations
 
@@ -86,12 +108,19 @@ assets, trust boundaries, mitigations and residual risks for protocol v1.
   compromises recorded and future sessions because session keys derive from the
   token and the handshake nonces are public on the wire. A future version should
   add ephemeral key exchange if that property is required.
-- **Handshake denial of service:** an unauthenticated or replayed valid `HELLO`
-  costs HMAC work and can replace the active session, causing a denial of
-  service even though the attacker cannot produce valid audio. There is no rate
-  limiting, cookie challenge or session epoch yet. The 70-byte accept reply to
-  a 54-byte hello gives a small reflection/amplification factor only after tag
-  validation; spoofed-source hello traffic should be filtered or rate limited.
+- **Handshake denial of service (mitigated, residual):** an attacker without
+  the token can still send hello floods, but token buckets bound HMAC work and
+  a cache of the last 64 accepted handshakes rejects replayed valid hellos from
+  other addresses, answers same-address retransmissions idempotently and
+  preserves the active session. Residual risk: a spoofed-source flood can
+  exhaust the global bucket (64 burst, 16/s) and delay legitimate handshakes
+  until tokens refill; a valid `HELLO` older than the 64-entry cache (about
+  5 minutes at the Android 5 s refresh rate) or replayed with a spoofed active
+  peer address can still install an attacker-chosen session nonce pair and
+  disrupt playback. There is no cookie challenge or persistent nonce ledger.
+  The 70-byte accept reply to a 54-byte hello gives a small reflection factor
+  only for accepted or cached hellos; spoofed-source hello traffic should be
+  filtered or rate limited at the network edge as well.
 - **Network metadata:** an observer still sees source/destination addresses,
   packet timing, fixed packet sizes and sequence progression; header fields
   are authenticated but not encrypted because the receiver needs them to select
@@ -100,11 +129,27 @@ assets, trust boundaries, mitigations and residual risks for protocol v1.
   or bounded by the replay window, but there is no retransmission, congestion
   control, FEC or concealment. An active attacker can drop or delay packets
   freely.
+- **Spoofed control packets:** an attacker who can forge the active peer's
+  source address or observe its UDP port can inject `CONTROL` packets and
+  trigger soundboard pads. This affects soundboard playback only, not
+  microphone confidentiality; authenticate control messages in a future
+  protocol revision.
 - **Local process security:** the Android app stores the token and keys in
   normal process memory for the streaming session and does not implement
-  background capture, secure input or on-disk encryption. Desktop token files
+  secure input, encrypted storage or token persistence. Desktop token files
   are protected by Unix file permissions; other platforms must enforce
   equivalent permissions.
 - **Physical/device validation:** Android emulator testing used a near-silent
   virtual microphone; physical microphone capture, acoustic leakage and
   hardware latency remain unvalidated.
+
+## 2026-12-26 update — handshake hardening
+
+`StreamReceiver` now enforces `HandshakeLimits` (per-IP and global token
+buckets), caches accepted handshakes for idempotent retransmission and replay
+rejection, and exposes a monotonic `session_epoch` plus diagnostic `session_id`.
+The receive host resets its jitter buffer when the epoch changes. No wire
+layout, packet size, handshake tag, key derivation step or Android client code
+changed; retransmitted `HELLO` packets (the client retries every 200 ms within
+its 3 s timeout) remain interoperable and now preserve the original session.
+Evidence is in `docs/development/phase11-handshake-hardening.md`.

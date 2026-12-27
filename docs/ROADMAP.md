@@ -1,7 +1,8 @@
 # Roadmap
 
-Current milestone: **Phase 7 — Android application** (in progress).
-Phases 0, 1, 2 and 3 are complete.
+Current milestone: **Phase 12 — Stabilization**. Everything that can be built and
+tested on Linux and Android is implemented. Phase 9 continues on a
+Windows computer.
 
 ## Phases
 
@@ -14,20 +15,19 @@ Phases 0, 1, 2 and 3 are complete.
 | 4 | Voice Studio | Completed |
 | 5 | Mixer and routing | Completed |
 | 6 | Soundboard | Completed |
-| 7 | Android application | In progress |
-| 8 | Linux integration (PipeWire, virtual microphone) | Pending |
-| 8 | Linux integration (PipeWire, virtual microphone) | Pending |
-| 9 | Windows proof of concept (virtual microphone driver) | Pending |
-| 10 | Desktop application | Pending |
-| 11 | Advanced features | Pending |
-| 12 | Stabilization | Pending |
+| 7 | Android application | Completed |
+| 8 | Linux integration (PipeWire, virtual microphone) | Completed |
+| 9 | Windows proof of concept (virtual microphone driver) | Next, on a Windows computer |
+| 10 | Desktop application | Completed |
+| 11 | Advanced features | Completed |
+| 12 | Stabilization | In progress |
 
 Order may change based on technical risk and dependencies.
 
 ## Completed — Phase 1
 
-- [x] Cargo workspace: resolver 3, edition 2024, MSRV 1.85, `unsafe_code`
-      denied, `missing_docs` enabled in library crates.
+- [x] Cargo workspace: resolver 3, edition 2024, MSRV 1.85 (raised to 1.88 in
+      ADR 0007), `unsafe_code` denied, `missing_docs` enabled in library crates.
 - [x] `avy-mic-audio`: validated `SampleRate`, `ChannelCount`, `SampleFormat`,
       `AudioFormat`, `AudioFormatError` with serde support.
 - [x] `avy-mic-core`: TOML `AppConfig` (logging and audio sections), strict field
@@ -99,48 +99,193 @@ microphone was near-silent, so physical Android device capture, acoustic
 content and real-LAN jitter remain unvalidated; no jitter buffer, Opus/FEC/PLC
 or forward secrecy is included.
 
-## Completed — Phase 4
+## Completed — Phases 4 to 6
 
-- [x] `avy-mic-voice`: voice analysis, DSP primitives (HPF, compressor, limiter,
-      noise gate), per-profile chains, deterministic adaptive controller, voice
-      features, de-esser, noise suppression stub and NS evaluation.
-- [x] `avy-mic-mixer`: channels with gain/mute/solo, per-destination routing
-      (virtual mic / local / both), peak metering.
-- [x] `avy-mic-soundboard`: in-memory sounds, pads with trigger modes
-      (one-shot/hold/loop), per-pad gain and destination routing, mixing into
-      independent destinations, separate from voice processing.
-- [x] CLI: `receive` integrates jitter buffer + mixer + soundboard with
-      control-message handling and stream stats.
-- [x] CLI: `soundboard-play` plays a generated tone through the soundboard engine.
+Correction (2026-12-27): these phases were reported complete although the voice
+chain was not connected to any application, its noise suppression was a stub and
+the soundboard could only play a test tone. All three were finished on
+2026-12-27.
 
-## In progress — Phase 7 (Android application)
+- [x] `avy-mic-voice`: one chain with RNNoise, automatic gain, compressor and
+      limiter, used by every session (ADR 0011).
+- [x] `avy-mic-mixer`: gain, mute, solo, routing and meters.
+- [x] `avy-mic-soundboard`: pads from WAV, MP3, FLAC, Ogg and AAC files with
+      gain and looping.
+
+## Completed — Phase 7 (Android application)
 
 - [x] `MicForegroundService` with microphone foreground type and continuous
-      notification; `MainActivity` wired to Start/Stop the service.
-- [ ] APK build verification blocked by environment: only JDK 11 and JDK 27
-      installed; AGP 8.13/Gradle 8.14/Kotlin 2.2 require JDK 17+ (JDK 21
-      previously used is no longer available).
-- [ ] Remote soundboard UI trigger messages, reconnection, and instrumentation
-      tests pending.
+      notification; `MainActivity` wired to Start/Stop the service and the
+      notification Stop action ends the session.
+- [x] Remote soundboard UI sends `CONTROL` play/stop/stop-all messages through
+      the active streaming socket, so the receiver's peer binding is preserved.
+- [x] Automatic reconnection with exponential backoff (1 s to 5 s) after
+      handshake, network or capture errors, plus periodic 5 s session refresh
+      handshakes for silent network/receiver failures; Stop and notification
+      action end the session.
+- [x] Debug APK build, 4 JVM unit tests (soundboard control encoding) and
+      1 instrumentation test (`MicStreamerTest`: streaming, CONTROL delivery,
+      reconnect after server restart, stopped status) verified locally with
+      JDK 21, Gradle 8.14.3, AGP 8.13.0 and Kotlin 2.2.20; the Android CI job
+      has not run on GitHub Actions yet.
+- [x] Emulator end-to-end validation with the Rust receiver: authenticated
+      streaming, Play/Stop pad/Stop all (3 control actions, soundboard peak
+      `-6.02 dBFS`), capture continuing in the background foreground service,
+      notification Stop action, and reconnection after a receiver restart
+      (resumed within ~1 s); evidence in
+      `docs/development/phase7-android.md`.
+- [x] Physical device validation (2026-12-27); evidence in
+      `docs/development/phase12-physical-device.md`.
 
-## Top risks and blockers
+## Completed — Phase 8 (Linux integration: PipeWire, virtual microphone)
 
-- Physical Android device capture, background/foreground service behavior and
-  real Wi-Fi/LAN jitter/battery behavior are unvalidated; emulator virtual input
-  was near-silence.
-- UDP path has no jitter buffer, packet loss concealment or FEC; the 8-block
-  playback ring overflowed in one 9 s emulator run (640 frames dropped).
-- Windows virtual microphone driver (WDM/WaveRT, WDK, signing, installation) is
-  unvalidated and needs a Windows environment.
-- PipeWire virtual microphone strategy is not investigated yet.
-- Noise suppression choice (RNNoise vs WebRTC) needs fixtures and a
-  quality/latency/CPU comparison.
-- Frontend tooling for Tauri/React/TypeScript is not selected yet.
-- No resampling in the engine yet; devices fixed to non-engine rates are
-  rejected.
-- No acoustic/hardware round-trip latency measurement exists yet.
-- No reproducible audio fixtures shared across machines or benchmark harness
-  exists yet.
-- Security follow-ups: no forward secrecy/rekeying, no handshake rate limiting,
-  replayed valid hello can reset the active session.
-- Android CI job is defined but has not run on GitHub Actions yet.
+- [x] Investigate PipeWire virtual microphone strategy (PipeWire virtual
+      source/sink client vs. module, permissions and app compatibility) and
+      record the decision in ADR 0006: PipeWire-Pulse `module-null-sink` +
+      `module-remap-source` via `pactl` for the first implementation, feeding
+      the existing CPAL playback path into the created sink.
+- [x] Route voice processing and soundboard mix to a virtual microphone
+      device on Linux. `receive --virtual-mic` loads `avy_mic_sink` and
+      `avy_mic_mic` with a drop guard, plays the virtual-microphone mix to
+      `pipewire:avy_mic_sink` and optionally keeps an independent local output
+      when `--output` is also given. Typed setup errors return without opening
+      a fallback playback device.
+- [x] Validate virtual microphone capture in a real PipeWire client: `pw-cat`
+      captured the 1 kHz `-12.00 dBFS` voice path (`peak=0.251190`), the
+      soundboard `pad1` pulse (`480` samples at `0.5`, `-6.02 dBFS` after one
+      authenticated `CONTROL_PLAY`), and the dual local + virtual route; the
+      Pulse modules were removed after each graceful shutdown. Evidence in
+      `docs/development/phase8-virtual-microphone.md`.
+
+Acceptance criteria met on Linux with documented limitations: processed voice
+and soundboard audio route to a virtual microphone captured by a real PipeWire
+client, local monitoring remains independent, module setup/cleanup is handled
+by the CLI, and missing `pactl` fails with a typed error. Native PipeWire
+streaming, virtual-microphone latency measurement and crash cleanup remain
+follow-up work.
+
+## Completed — Phase 10 (Desktop application)
+
+- [x] Extract shared host crate `avy-mic-host` (`Routing`, `VirtualMic`,
+  `SoundboardHandle`, `ReceiveConfig`, `ReceiveInfo`, `SessionSnapshot`,
+  `ReceiveSession`, `HostError`) and move the CLI receive path and virtual
+  microphone lifecycle onto it (ADR 0007).
+- [x] Tauri 2 backend (`apps/desktop/src-tauri`, crate `avy-mic-desktop`) with
+  `SessionManager`/`DesktopState`, dedicated `avy-mic-session` thread (5 ms
+  poll), snapshot/error publication, drop-time thread join and PipeWire module
+  cleanup, and commands `get_status`, `start_session`, `stop_session`,
+  `trigger_pad`, `stop_pad`, `stop_all_pads`, `list_hosts`, `list_devices`,
+  `generate_token`.
+- [x] React 19 + TypeScript 5 + Vite 8 frontend with session configuration
+  (listen, token show/hide/generate, routing, output device, host,
+  ring/prefill), live diagnostics (500 ms polling), soundboard controls and
+  audio-device browser; session token kept in memory only.
+- [x] Dependency/toolchain updates required by Tauri: lockfile updated to
+  patched `quick-xml` 0.42.0/`plist` 1.11.0/`time` 0.3.55, MSRV raised to 1.88,
+  `cargo audit` exit 0 (no vulnerabilities; 9 transitive Tauri warnings
+  documented).
+- [x] Verification: workspace gate 73 tests passed + 1 ignored, desktop
+  real-audio E2E passed with loopback output, frontend typecheck + 5
+  node:test tests + Vite build passed, release binary built and launched under
+  GNOME/Wayland with WebKit processes; evidence in
+  `docs/development/phase10-desktop.md`.
+- [x] CI workflow adds desktop job (npm typecheck/test/build + release build)
+  and WebKitGTK/GTK Linux packages; GitHub Actions has not run yet.
+- [x] Follow-ups (2026-12-27): `deb`/`rpm` packages, strict CSP, persistent
+  settings and sound library, QR pairing, live voice settings, clean shutdown.
+
+Acceptance criteria met on Linux with documented limitations: the desktop app
+builds and launches, drives the same authenticated receive session as the CLI,
+exposes live diagnostics/soundboard/devices and cleans up the virtual
+microphone on stop; authentication/token handling remains in memory and no
+remote endpoint is exposed by default. Windows/macOS desktop builds, installer
+bundles and automated GUI click-through are not validated.
+
+## Completed — Phase 11 (Advanced features)
+
+Transport resilience slice completed 2026-12-26 (ADR 0008):
+
+- [x] Adaptive block jitter buffer in `avy-mic-stream` (RFC 3550-style arrival
+      jitter EWMA, target bounded by `prefill_blocks..=ring_blocks - 1`),
+      sequence-ordered bounded reorder queue, late/duplicate/overflow counters
+      and reset on a new authenticated handshake.
+- [x] Simple packet loss concealment: up to three consecutive missing blocks
+      replaced by attenuated repetitions of the last real block, longer gaps
+      and post-underrun outages resynchronized to the next available block.
+- [x] Output backpressure in `avy-mic-host`: blocks are pushed only when every
+      active playback ring has room within the adaptive target, preventing
+      partial-block drops and ring overflow during bursts.
+- [x] Jitter diagnostics in `SessionSnapshot`, CLI `receive` stats and desktop
+      `SnapshotDto`/Diagnostics panel; documentation and ADR 0008.
+- [x] Tests and validation: 8 jitter buffer unit tests, raw UDP reordering/
+      loss loopback test, workspace gate, loopback 200-block/96,000-frame CLI
+      stream with `pushed=96000 dropped=0` and `reordered=0 dropped=0 plc=0
+      skipped=0` (one underrun episode after the stream stopped), two desktop
+      real-audio E2E tests including a perturbed stream (6/5 reorder, missing
+      12 -> `reordered_blocks=1 concealed_blocks=1 lost_packets=1`), frontend
+      typecheck/tests/build; evidence in
+      `docs/development/phase11-transport-resilience.md`.
+
+Handshake hardening slice completed 2026-12-26 (ADR 0005 update):
+
+- [x] Handshake admission control in `avy-mic-stream`: per-source-IP and
+      global token buckets before HMAC verification (`HandshakeLimits`,
+      defaults burst 8 + 4/s per IP, burst 64 + 16/s global, 32 tracked IPs),
+      `handshake_rate_limited` counter and `StreamReceiver::bind_with_limits`.
+- [x] Accepted-handshake cache (last 64): same-address `HELLO` retransmission
+      resends the cached `ACCEPT` without replacing the session
+      (`handshake_retransmits`); cached nonce from another address is rejected
+      (`handshake_replays`), preventing replayed valid hellos from resetting
+      the active session. Legitimate fresh-nonce reconnect/refresh still
+      replaces the session.
+- [x] Session identifier/epoch: `SessionId` (16 hex chars derived from both
+      nonces, receiver-local), `ReceiverStats.session_epoch`/`session_id`,
+      `StreamReceiver::active_session_id`, host jitter reset on epoch change,
+      CLI and desktop diagnostics/UI updated.
+- [x] Tests and validation: 5 handshake-guard unit tests, 4 raw UDP loopback
+      tests (retransmission idempotence, foreign-peer replay rejection, rate
+      limiting, legitimate session rotation), 2 protocol tests, desktop E2E
+      assertions, full workspace gate, loopback CLI stream with
+      `accepted=1 rate_limited=0 replays=0 retransmits=0 epoch=1` and 200
+      blocks/96,000 frames; evidence in
+      `docs/development/phase11-handshake-hardening.md`.
+
+Completed 2026-12-27:
+
+- [x] Protocol v2: forward secrecy, authenticated and acknowledged controls,
+      return channel, seamless key renewal (ADR 0009).
+- [x] Opus with in-band FEC on both platforms (ADR 0010).
+- [x] Jitter buffer sizing, latency recovery and clock drift compensation (ADR
+      0008 update).
+- [x] Android: Wi-Fi and wake locks, mute, level meter, pad list from the
+      desktop, QR pairing, actionable connection errors.
+
+Dropped: native `pipewire-rs` streaming. The module approach of ADR 0006 meets
+the need, and stale modules are now removed automatically.
+
+## In progress — Phase 12 (Stabilization)
+
+- [x] Validation with a physical phone, including impaired network, background
+      operation and reconnection.
+- [x] Dependency audit without vulnerabilities.
+- [ ] First CI run (needs a push).
+- [ ] Release signing for APK and desktop packages (needs keys).
+- [ ] Installation test of the packages on Debian/Ubuntu and Fedora.
+- [ ] End-to-end latency measurement with an acoustic reference.
+
+Acceptance criteria: all CI jobs pass and signed packages install and stream on
+clean systems.
+
+## Next — Phase 9 (Windows)
+
+A virtual microphone on Windows is a signed kernel-mode audio driver. It needs
+a Windows machine, the driver kit and a signing certificate. See
+`docs/windows.md` for the port plan and a route without an own driver.
+
+## Risks
+
+- Tauri 2 depends on unmaintained and unsound crates without a reachable patched
+  version (`glib`, `tao`, `unic-*`, `proc-macro-error`, `chrono`).
+- Wi-Fi power saving and channel scans of the phone cause delays above 100 ms
+  that the buffer can follow but not hide.
+- The virtual microphone depends on `pactl` and `pipewire-pulse`.

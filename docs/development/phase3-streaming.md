@@ -187,8 +187,10 @@ Interpretation and limits:
   emulator run dropped 640 frames. A jitter buffer and backpressure policy are
   follow-up work.
 - No Opus/compression, FEC, concealment or congestion control; protocol payload
-  is about 795 kbps. Token distribution is manual; there is no forward secrecy
-  or handshake rate limiting (see ADR 0005).
+  is about 795 kbps. Token distribution is manual and there is no forward
+  secrecy (see ADR 0005). Handshake rate limiting, retransmission/replay
+  handling and session identifiers were added later (2026-12-26, ADR 0005
+  update).
 - Numbers are from one machine and one debug/release build; they are evidence
   that the proof of concept works, not performance guarantees.
 - The Android build was run locally, not in GitHub Actions CI.

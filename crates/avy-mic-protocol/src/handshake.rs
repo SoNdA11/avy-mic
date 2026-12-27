@@ -1,275 +1,318 @@
-//! Token-authenticated hello/accept handshake.
+//! Token-authenticated ephemeral key agreement.
 
-use crate::audio::{MediaReceiver, MediaSender};
+use std::fmt;
+
+use p256::PublicKey;
+use p256::ecdh::EphemeralSecret;
+use p256::elliptic_curve::{Generate, sec1::ToSec1Point};
+
+use crate::channel::SecureChannel;
 use crate::crypto::{
-    accept_tag, derive_auth_key, derive_client_to_server_key, hello_tag, random_bytes,
-    verify_accept_tag, verify_hello_tag,
+    ACCEPT_LABEL, HELLO_LABEL, derive_auth_key, derive_session_keys, random_bytes,
+    session_id_bytes, tag, verify_tag,
 };
 use crate::error::ProtocolError;
+use crate::token::SessionToken;
 use crate::{
-    ACCEPT_PACKET_LEN, CLIENT_NONCE_LEN, HELLO_PACKET_LEN, MAC_LEN, MAGIC, PACKET_ACCEPT,
-    PACKET_HELLO, PROTOCOL_VERSION, SERVER_NONCE_LEN, SessionToken,
+    ACCEPT_PACKET_LEN, COMMON_HEADER_LEN, HELLO_PACKET_LEN, MAC_LEN, NONCE_LEN, PACKET_ACCEPT,
+    PACKET_HELLO, PUBLIC_KEY_LEN, common_header, packet_type,
 };
 
-const CLIENT_NONCE_OFFSET: usize = 6;
-const SERVER_NONCE_OFFSET: usize = CLIENT_NONCE_OFFSET + CLIENT_NONCE_LEN;
-const ACCEPT_NONCE_END: usize = SERVER_NONCE_OFFSET + SERVER_NONCE_LEN;
-const ACCEPT_TAG_OFFSET: usize = ACCEPT_NONCE_END;
-const HELLO_TAG_OFFSET: usize = CLIENT_NONCE_OFFSET + CLIENT_NONCE_LEN;
+const CLIENT_NONCE: usize = COMMON_HEADER_LEN;
+const HELLO_KEY: usize = CLIENT_NONCE + NONCE_LEN;
+const HELLO_BODY_LEN: usize = HELLO_PACKET_LEN - MAC_LEN;
+const SERVER_NONCE: usize = CLIENT_NONCE + NONCE_LEN;
+const ACCEPT_KEY: usize = SERVER_NONCE + NONCE_LEN;
+const ACCEPT_BODY_LEN: usize = ACCEPT_PACKET_LEN - MAC_LEN;
 
-/// Client side of the handshake before the server response is accepted.
+/// Diagnostic session identifier derived from both public nonces.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SessionId([u8; 8]);
+
+impl SessionId {
+    /// Returns the raw identifier bytes.
+    pub const fn as_bytes(&self) -> &[u8; 8] {
+        &self.0
+    }
+}
+
+impl fmt::Display for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl fmt::Debug for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SessionId({self})")
+    }
+}
+
+fn encode_public_key(secret: &EphemeralSecret) -> Result<[u8; PUBLIC_KEY_LEN], ProtocolError> {
+    secret
+        .public_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .try_into()
+        .map_err(|_| ProtocolError::KeyDerivation)
+}
+
+fn parse_public_key(bytes: &[u8]) -> Result<PublicKey, ProtocolError> {
+    PublicKey::from_sec1_bytes(bytes)
+        .map_err(|_| ProtocolError::InvalidPacket("invalid public key"))
+}
+
+fn read_nonce(packet: &[u8], offset: usize) -> Result<[u8; NONCE_LEN], ProtocolError> {
+    packet
+        .get(offset..offset + NONCE_LEN)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(ProtocolError::InvalidPacket("truncated nonce"))
+}
+
+/// Client side of one handshake attempt with a single-use key pair.
 pub struct ClientHandshake {
     token: SessionToken,
-    client_nonce: [u8; CLIENT_NONCE_LEN],
+    auth_key: [u8; 32],
+    client_nonce: [u8; NONCE_LEN],
+    secret: EphemeralSecret,
+    hello: [u8; HELLO_PACKET_LEN],
 }
 
 impl ClientHandshake {
-    /// Starts a handshake with a random client nonce.
+    /// Generates a nonce and an ephemeral key pair and builds the hello packet.
     ///
     /// # Errors
-    /// Returns [`ProtocolError::RandomUnavailable`] when the random source
-    /// fails.
+    /// Returns [`ProtocolError::RandomUnavailable`] when the operating system
+    /// random source fails or [`ProtocolError::KeyDerivation`] when keys cannot
+    /// be derived.
     pub fn new(token: SessionToken) -> Result<Self, ProtocolError> {
-        let client_nonce = random_bytes()?;
+        let auth_key = derive_auth_key(token.as_bytes())?;
+        let client_nonce: [u8; NONCE_LEN] = random_bytes()?;
+        let secret =
+            EphemeralSecret::try_generate().map_err(|_| ProtocolError::RandomUnavailable)?;
+        let mut hello = [0_u8; HELLO_PACKET_LEN];
+        hello[..COMMON_HEADER_LEN].copy_from_slice(&common_header(PACKET_HELLO));
+        hello[CLIENT_NONCE..HELLO_KEY].copy_from_slice(&client_nonce);
+        hello[HELLO_KEY..HELLO_BODY_LEN].copy_from_slice(&encode_public_key(&secret)?);
+        let mac = tag(&auth_key, &[HELLO_LABEL, &hello[..HELLO_BODY_LEN]])?;
+        hello[HELLO_BODY_LEN..].copy_from_slice(&mac);
         Ok(Self {
             token,
+            auth_key,
             client_nonce,
+            secret,
+            hello,
         })
     }
 
-    /// Starts a handshake with a caller-provided client nonce.
-    pub fn with_nonce(token: SessionToken, client_nonce: [u8; CLIENT_NONCE_LEN]) -> Self {
-        Self {
-            token,
-            client_nonce,
-        }
+    /// Returns the hello packet; retransmissions must resend these exact bytes.
+    pub const fn hello_packet(&self) -> &[u8; HELLO_PACKET_LEN] {
+        &self.hello
     }
 
-    /// Returns the client nonce sent in the hello packet.
-    pub fn client_nonce(&self) -> &[u8; CLIENT_NONCE_LEN] {
-        &self.client_nonce
-    }
-
-    /// Builds the hello packet for this handshake.
+    /// Validates the accept packet and returns the client's secure channel.
     ///
     /// # Errors
-    /// Returns [`ProtocolError::KeyDerivation`] when the MAC cannot be built.
-    pub fn hello_packet(&self) -> Result<[u8; HELLO_PACKET_LEN], ProtocolError> {
-        let auth_key = derive_auth_key(self.token.as_bytes())?;
-        let tag = hello_tag(&auth_key, &self.client_nonce)?;
-        let mut packet = [0_u8; HELLO_PACKET_LEN];
-        packet[..4].copy_from_slice(&MAGIC);
-        packet[4] = PROTOCOL_VERSION;
-        packet[5] = PACKET_HELLO;
-        packet[CLIENT_NONCE_OFFSET..HELLO_TAG_OFFSET].copy_from_slice(&self.client_nonce);
-        packet[HELLO_TAG_OFFSET..].copy_from_slice(&tag);
-        Ok(packet)
-    }
-
-    /// Verifies a server accept packet and derives the media sender key.
-    ///
-    /// # Errors
-    /// Returns [`ProtocolError::InvalidPacket`] for a malformed or mismatched
-    /// accept packet, [`ProtocolError::AuthenticationFailed`] when the HMAC
-    /// tag does not verify, and [`ProtocolError::KeyDerivation`] when key
-    /// derivation fails.
-    pub fn accept(&self, packet: &[u8]) -> Result<MediaSender, ProtocolError> {
+    /// Returns [`ProtocolError::InvalidPacket`] for malformed packets or a
+    /// different client nonce and [`ProtocolError::AuthenticationFailed`] when
+    /// the tag does not verify.
+    pub fn accept(&self, packet: &[u8]) -> Result<SecureChannel, ProtocolError> {
         if packet.len() != ACCEPT_PACKET_LEN {
             return Err(ProtocolError::InvalidPacket(
                 "unexpected accept packet length",
             ));
         }
-        if !packet.starts_with(&MAGIC) {
-            return Err(ProtocolError::InvalidPacket("bad magic"));
-        }
-        if packet[4] != PROTOCOL_VERSION {
-            return Err(ProtocolError::InvalidPacket("unsupported version"));
-        }
-        if packet[5] != PACKET_ACCEPT {
+        if packet_type(packet)? != PACKET_ACCEPT {
             return Err(ProtocolError::InvalidPacket("unexpected packet type"));
         }
-
-        let client_nonce: [u8; CLIENT_NONCE_LEN] = packet[CLIENT_NONCE_OFFSET..SERVER_NONCE_OFFSET]
-            .try_into()
-            .map_err(|_| ProtocolError::InvalidPacket("invalid client nonce field"))?;
-        if client_nonce != self.client_nonce {
+        if read_nonce(packet, CLIENT_NONCE)? != self.client_nonce {
             return Err(ProtocolError::InvalidPacket(
                 "client nonce does not match hello",
             ));
         }
-        let server_nonce: [u8; SERVER_NONCE_LEN] = packet[SERVER_NONCE_OFFSET..ACCEPT_NONCE_END]
-            .try_into()
-            .map_err(|_| ProtocolError::InvalidPacket("invalid server nonce field"))?;
-        let tag = &packet[ACCEPT_TAG_OFFSET..ACCEPT_TAG_OFFSET + MAC_LEN];
-
-        let auth_key = derive_auth_key(self.token.as_bytes())?;
-        verify_accept_tag(&auth_key, &client_nonce, &server_nonce, tag)?;
-        let key = derive_client_to_server_key(self.token.as_bytes(), &client_nonce, &server_nonce)?;
-        Ok(MediaSender::new(key))
+        let (body, mac) = packet.split_at(ACCEPT_BODY_LEN);
+        let hello_body = &self.hello[..HELLO_BODY_LEN];
+        verify_tag(&self.auth_key, &[ACCEPT_LABEL, hello_body, body], mac)?;
+        let server_key = parse_public_key(&body[ACCEPT_KEY..])?;
+        let shared = self.secret.diffie_hellman(&server_key);
+        let keys = derive_session_keys(
+            shared.raw_secret_bytes(),
+            self.token.as_bytes(),
+            hello_body,
+            body,
+        )?;
+        SecureChannel::client(&keys)
     }
 }
 
-/// Server side of the handshake that validates hello packets.
+/// Server side of the handshake for one session token.
 pub struct ServerHandshake {
     token: SessionToken,
+    auth_key: [u8; 32],
 }
 
 impl ServerHandshake {
-    /// Creates a server handshake for the given token.
-    pub fn new(token: SessionToken) -> Self {
-        Self { token }
-    }
-
-    /// Validates a hello packet and produces the accept response plus the
-    /// media receiver for the new session.
+    /// Prepares a server handshake for `token`.
     ///
     /// # Errors
-    /// Returns [`ProtocolError::InvalidPacket`] for a malformed hello,
-    /// [`ProtocolError::AuthenticationFailed`] when the token MAC does not
-    /// verify, [`ProtocolError::RandomUnavailable`] when the server nonce
-    /// cannot be generated, and [`ProtocolError::KeyDerivation`] when keys
-    /// cannot be derived.
-    pub fn accept_hello(&self, packet: &[u8]) -> Result<ServerAcceptance, ProtocolError> {
+    /// Returns [`ProtocolError::KeyDerivation`] when the key cannot be derived.
+    pub fn new(token: SessionToken) -> Result<Self, ProtocolError> {
+        let auth_key = derive_auth_key(token.as_bytes())?;
+        Ok(Self { token, auth_key })
+    }
+
+    /// Authenticates a hello packet and returns its client nonce.
+    ///
+    /// This is cheap (one HMAC) and performs no key agreement.
+    ///
+    /// # Errors
+    /// Returns [`ProtocolError::InvalidPacket`] for malformed packets and
+    /// [`ProtocolError::AuthenticationFailed`] when the tag does not verify.
+    pub fn verify_hello(&self, packet: &[u8]) -> Result<[u8; NONCE_LEN], ProtocolError> {
         if packet.len() != HELLO_PACKET_LEN {
             return Err(ProtocolError::InvalidPacket(
                 "unexpected hello packet length",
             ));
         }
-        if !packet.starts_with(&MAGIC) {
-            return Err(ProtocolError::InvalidPacket("bad magic"));
-        }
-        if packet[4] != PROTOCOL_VERSION {
-            return Err(ProtocolError::InvalidPacket("unsupported version"));
-        }
-        if packet[5] != PACKET_HELLO {
+        if packet_type(packet)? != PACKET_HELLO {
             return Err(ProtocolError::InvalidPacket("unexpected packet type"));
         }
+        let (body, mac) = packet.split_at(HELLO_BODY_LEN);
+        verify_tag(&self.auth_key, &[HELLO_LABEL, body], mac)?;
+        read_nonce(packet, CLIENT_NONCE)
+    }
 
-        let client_nonce: [u8; CLIENT_NONCE_LEN] = packet[CLIENT_NONCE_OFFSET..HELLO_TAG_OFFSET]
-            .try_into()
-            .map_err(|_| ProtocolError::InvalidPacket("invalid client nonce field"))?;
-        let tag = &packet[HELLO_TAG_OFFSET..HELLO_TAG_OFFSET + MAC_LEN];
-        let auth_key = derive_auth_key(self.token.as_bytes())?;
-        verify_hello_tag(&auth_key, &client_nonce, tag)?;
+    /// Authenticates a hello packet, performs the key agreement and builds the
+    /// accept response together with the server's secure channel.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Self::verify_hello`], plus
+    /// [`ProtocolError::RandomUnavailable`] and [`ProtocolError::KeyDerivation`].
+    pub fn accept_hello(&self, packet: &[u8]) -> Result<ServerAcceptance, ProtocolError> {
+        let client_nonce = self.verify_hello(packet)?;
+        let hello_body = &packet[..HELLO_BODY_LEN];
+        let client_key = parse_public_key(&hello_body[HELLO_KEY..])?;
 
-        let server_nonce: [u8; SERVER_NONCE_LEN] = random_bytes()?;
-        let accept_mac = accept_tag(&auth_key, &client_nonce, &server_nonce)?;
-        let mut accept_packet = [0_u8; ACCEPT_PACKET_LEN];
-        accept_packet[..4].copy_from_slice(&MAGIC);
-        accept_packet[4] = PROTOCOL_VERSION;
-        accept_packet[5] = PACKET_ACCEPT;
-        accept_packet[CLIENT_NONCE_OFFSET..SERVER_NONCE_OFFSET].copy_from_slice(&client_nonce);
-        accept_packet[SERVER_NONCE_OFFSET..ACCEPT_NONCE_END].copy_from_slice(&server_nonce);
-        accept_packet[ACCEPT_TAG_OFFSET..].copy_from_slice(&accept_mac);
+        let server_nonce: [u8; NONCE_LEN] = random_bytes()?;
+        let secret =
+            EphemeralSecret::try_generate().map_err(|_| ProtocolError::RandomUnavailable)?;
+        let mut accept = [0_u8; ACCEPT_PACKET_LEN];
+        accept[..COMMON_HEADER_LEN].copy_from_slice(&common_header(PACKET_ACCEPT));
+        accept[CLIENT_NONCE..SERVER_NONCE].copy_from_slice(&client_nonce);
+        accept[SERVER_NONCE..ACCEPT_KEY].copy_from_slice(&server_nonce);
+        accept[ACCEPT_KEY..ACCEPT_BODY_LEN].copy_from_slice(&encode_public_key(&secret)?);
+        let mac = tag(
+            &self.auth_key,
+            &[ACCEPT_LABEL, hello_body, &accept[..ACCEPT_BODY_LEN]],
+        )?;
+        accept[ACCEPT_BODY_LEN..].copy_from_slice(&mac);
 
-        let key = derive_client_to_server_key(self.token.as_bytes(), &client_nonce, &server_nonce)?;
+        let shared = secret.diffie_hellman(&client_key);
+        let keys = derive_session_keys(
+            shared.raw_secret_bytes(),
+            self.token.as_bytes(),
+            hello_body,
+            &accept[..ACCEPT_BODY_LEN],
+        )?;
         Ok(ServerAcceptance {
-            accept_packet,
-            receiver: MediaReceiver::new(key),
+            accept_packet: accept,
+            channel: SecureChannel::server(&keys)?,
+            client_nonce,
+            session_id: SessionId(session_id_bytes(&client_nonce, &server_nonce)),
         })
     }
 }
 
-/// Valid handshake result for the server: response packet and media receiver.
+/// Valid handshake result for the server.
 pub struct ServerAcceptance {
-    accept_packet: [u8; ACCEPT_PACKET_LEN],
-    receiver: MediaReceiver,
-}
-
-impl ServerAcceptance {
-    /// Returns the accept packet to send back to the client.
-    pub fn accept_packet(&self) -> &[u8; ACCEPT_PACKET_LEN] {
-        &self.accept_packet
-    }
-
-    /// Consumes the acceptance into its response packet and media receiver.
-    pub fn into_parts(self) -> ([u8; ACCEPT_PACKET_LEN], MediaReceiver) {
-        (self.accept_packet, self.receiver)
-    }
+    /// Response to send to the client; retransmissions resend the same bytes.
+    pub accept_packet: [u8; ACCEPT_PACKET_LEN],
+    /// Server side of the negotiated secure channel.
+    pub channel: SecureChannel,
+    /// Client nonce that identifies this handshake attempt.
+    pub client_nonce: [u8; NONCE_LEN],
+    /// Diagnostic session identifier.
+    pub session_id: SessionId,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FRAMES_PER_BLOCK;
+    use crate::{CODEC_PCM16, PACKET_AUDIO, PACKET_SERVER};
 
-    fn token() -> SessionToken {
-        SessionToken::from_bytes([0x42; 32])
+    fn token(byte: u8) -> SessionToken {
+        SessionToken::from_bytes([byte; 32])
     }
 
     #[test]
-    fn handshake_establishes_matching_audio_keys() {
-        let token = token();
-        let client = ClientHandshake::new(token.clone()).unwrap();
-        let hello = client.hello_packet().unwrap();
-        let server = ServerHandshake::new(token);
-        let acceptance = server.accept_hello(&hello).unwrap();
-        let sender = client.accept(acceptance.accept_packet()).unwrap();
-        let (_, mut receiver) = acceptance.into_parts();
+    fn handshake_establishes_matching_keys_in_both_directions() {
+        let client = ClientHandshake::new(token(1)).unwrap();
+        let server = ServerHandshake::new(token(1)).unwrap();
+        let mut accepted = server.accept_hello(client.hello_packet()).unwrap();
+        let mut channel = client.accept(&accepted.accept_packet).unwrap();
 
-        let samples = [0.25_f32; FRAMES_PER_BLOCK];
-        let packet = sender.seal_pcm_block(1, &samples).unwrap();
-        let block = receiver.open_pcm_block(&packet).unwrap();
-        assert_eq!(block.sequence, 1);
+        let up = channel.seal(PACKET_AUDIO, CODEC_PCM16, 1, b"up").unwrap();
+        assert_eq!(accepted.channel.open(&up).unwrap().payload, b"up");
+        let down = accepted.channel.seal(PACKET_SERVER, 1, 1, b"down").unwrap();
+        assert_eq!(channel.open(&down).unwrap().payload, b"down");
+        // A packet cannot be reflected back to its own sender.
         assert_eq!(
-            block.samples,
-            crate::decode_pcm16(&crate::encode_pcm16(&samples))
-        );
-    }
-
-    #[test]
-    fn rejects_wrong_token_and_tampered_handshake() {
-        let client = ClientHandshake::new(token()).unwrap();
-        let hello = client.hello_packet().unwrap();
-        let wrong_server = ServerHandshake::new(SessionToken::from_bytes([0x43; 32]));
-        assert_eq!(
-            wrong_server.accept_hello(&hello).err(),
-            Some(ProtocolError::AuthenticationFailed)
-        );
-
-        let server = ServerHandshake::new(token());
-        let mut tampered = hello;
-        tampered[HELLO_TAG_OFFSET] ^= 0x80;
-        assert_eq!(
-            server.accept_hello(&tampered).err(),
-            Some(ProtocolError::AuthenticationFailed)
-        );
-
-        let acceptance = server.accept_hello(&hello).unwrap();
-        let mut accept = *acceptance.accept_packet();
-        accept[ACCEPT_TAG_OFFSET] ^= 0x80;
-        assert_eq!(
-            client.accept(&accept).err(),
+            channel.open(&up).err(),
             Some(ProtocolError::AuthenticationFailed)
         );
     }
 
     #[test]
-    fn rejects_accept_for_another_client_nonce() {
-        let token = token();
-        let client = ClientHandshake::with_nonce(token.clone(), [1_u8; 16]);
-        let other = ClientHandshake::with_nonce(token.clone(), [2_u8; 16]);
-        let hello = other.hello_packet().unwrap();
-        let acceptance = ServerHandshake::new(token).accept_hello(&hello).unwrap();
-        assert!(matches!(
-            client.accept(acceptance.accept_packet()),
-            Err(ProtocolError::InvalidPacket(_))
-        ));
+    fn same_token_and_hello_never_reuse_keys() {
+        let client = ClientHandshake::new(token(1)).unwrap();
+        let server = ServerHandshake::new(token(1)).unwrap();
+        let mut first = server.accept_hello(client.hello_packet()).unwrap();
+        let second = server.accept_hello(client.hello_packet()).unwrap();
+        assert_ne!(first.session_id, second.session_id);
+        assert_eq!(first.session_id.to_string().len(), 16);
+        let channel = client.accept(&second.accept_packet).unwrap();
+        let packet = channel.seal(PACKET_AUDIO, CODEC_PCM16, 1, b"x").unwrap();
+        assert_eq!(
+            first.channel.open(&packet).err(),
+            Some(ProtocolError::AuthenticationFailed)
+        );
     }
 
     #[test]
-    fn rejects_malformed_handshake_packets() {
-        let client = ClientHandshake::new(token()).unwrap();
-        let hello = client.hello_packet().unwrap();
-        let server = ServerHandshake::new(token());
+    fn rejects_wrong_token_and_every_tampered_byte() {
+        let client = ClientHandshake::new(token(1)).unwrap();
+        let hello = *client.hello_packet();
+        assert_eq!(
+            ServerHandshake::new(token(2))
+                .unwrap()
+                .verify_hello(&hello)
+                .err(),
+            Some(ProtocolError::AuthenticationFailed)
+        );
+        let server = ServerHandshake::new(token(1)).unwrap();
+        for index in 0..hello.len() {
+            let mut tampered = hello;
+            tampered[index] ^= 1;
+            assert!(server.verify_hello(&tampered).is_err(), "byte {index}");
+        }
+        let accept = server.accept_hello(&hello).unwrap().accept_packet;
+        for index in 0..accept.len() {
+            let mut tampered = accept;
+            tampered[index] ^= 1;
+            assert!(client.accept(&tampered).is_err(), "byte {index}");
+        }
+        assert!(server.verify_hello(&hello[..hello.len() - 1]).is_err());
+        assert!(client.accept(&accept[..accept.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn rejects_accept_for_another_client() {
+        let first = ClientHandshake::new(token(1)).unwrap();
+        let second = ClientHandshake::new(token(1)).unwrap();
+        let server = ServerHandshake::new(token(1)).unwrap();
+        let accepted = server.accept_hello(second.hello_packet()).unwrap();
         assert!(matches!(
-            server.accept_hello(&hello[..hello.len() - 1]),
-            Err(ProtocolError::InvalidPacket(_))
-        ));
-        let mut bad_version = hello;
-        bad_version[4] = 2;
-        assert!(matches!(
-            server.accept_hello(&bad_version),
+            first.accept(&accepted.accept_packet),
             Err(ProtocolError::InvalidPacket(_))
         ));
     }

@@ -1,6 +1,6 @@
 # ADR 0003: Streaming transport
 
-- Status: Accepted
+- Status: Accepted; packet formats superseded by ADR 0009
 - Date: 2026-12-24
 
 ## Context
@@ -78,15 +78,19 @@ Option 3 was selected.
 
 - The transport is simple, fast and dependency-light, and the protocol crate is
   reusable from Rust, Kotlin/JCA or future C ABI bindings.
-- Reliability, congestion control, NAT traversal, discovery and jitter
-  buffering are not provided yet. The proof of concept assumes a reasonable LAN
-  or VPN path; a real deployment should add a small adaptive jitter buffer and
-  loss concealment.
+- Reliability, congestion control, NAT traversal and discovery are not
+  provided yet. The proof of concept assumes a reasonable LAN or VPN path;
+  Phase 11 adds an adaptive receive-side jitter buffer and simple packet loss
+  concealment in ADR 0008. Retransmission and forward error correction remain
+  future work.
 - Security depends on the pre-shared 256-bit session token and the handshake
   defined in ADR 0005. There is no forward secrecy and no rekeying within a
   session; reconnecting performs a new handshake with fresh nonces.
 - Because UDP has no connection state, a replayed valid `HELLO` can reset the
   active session and cause a denial of service even without revealing the token.
-  Rate limiting and a session identifier are future hardening items.
+  Receiver-side handshake token buckets, accepted-nonce retransmission/replay
+  handling and session identifiers/epoch are implemented (ADR 0005 update,
+  2026-12-26); residual risks remain a cookie-challenge gap, cache-eviction
+  window and spoofed-source bucket exhaustion.
 - TCP, QUIC and WebRTC were not chosen, so desktop and mobile firewalls must
   allow the selected UDP port (default 47800).

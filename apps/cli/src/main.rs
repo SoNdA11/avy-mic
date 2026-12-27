@@ -1,8 +1,10 @@
 //! Command-line front end for avy-mic audio diagnostics and local streaming.
 
+mod process;
 mod stream;
 
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use avy_mic_audio::SampleRate;
@@ -36,6 +38,8 @@ enum Command {
     Receive(stream::ReceiveArgs),
     /// Send a test tone as an authenticated audio stream
     SendTest(stream::SendTestArgs),
+    /// Run an audio file through the voice chain and write the result as WAV
+    Process(process::ProcessArgs),
     /// Play a generated tone through the soundboard engine to a device
     SoundboardPlay(stream::SoundboardPlayArgs),
 }
@@ -105,6 +109,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Token(args) => stream::run_token(args),
         Command::Receive(args) => stream::run_receive(args),
         Command::SendTest(args) => stream::run_send_test(args),
+        Command::Process(args) => process::run(args),
         Command::SoundboardPlay(args) => stream::run_soundboard_play(args),
     }
 }
@@ -138,7 +143,8 @@ fn run_monitor(args: MonitorArgs) -> Result<(), Box<dyn std::error::Error>> {
     let mut next_report = interval;
     let deadline = args.duration_ms.map(Duration::from_millis);
 
-    loop {
+    let running = stream::stop_on_signal()?;
+    while running.load(Ordering::Relaxed) {
         let elapsed = started.elapsed();
         let mut sleep_for = Duration::from_millis(50);
         if let Some(deadline) = deadline {

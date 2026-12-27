@@ -5,6 +5,10 @@
 
 #![warn(missing_docs)]
 
+mod resample;
+
+pub use resample::{Resampler, resample};
+
 use std::fmt;
 
 use serde::{Deserialize, Serialize};

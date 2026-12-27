@@ -58,12 +58,21 @@ pub enum MixerError {
 }
 
 /// Peak metering state for a destination.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PeakMeter {
     /// Peak absolute sample level.
     pub peak: f32,
-    /// Peak in dBFS.
+    /// Peak in dBFS; negative infinity for silence.
     pub peak_dbfs: f32,
+}
+
+impl Default for PeakMeter {
+    fn default() -> Self {
+        Self {
+            peak: 0.0,
+            peak_dbfs: f32::NEG_INFINITY,
+        }
+    }
 }
 
 impl PeakMeter {
@@ -131,15 +140,11 @@ impl Mixer {
             let r#local = matches!(ch.destination, Destination::Local | Destination::Both);
             for (idx, &s) in input.iter().enumerate() {
                 let processed = ch.process(s, any_solo);
-                if r#virtual {
-                    if let Some(o) = virtual_mic_out.get_mut(idx) {
-                        *o += processed;
-                    }
+                if r#virtual && let Some(o) = virtual_mic_out.get_mut(idx) {
+                    *o += processed;
                 }
-                if r#local {
-                    if let Some(o) = local_out.get_mut(idx) {
-                        *o += processed;
-                    }
+                if r#local && let Some(o) = local_out.get_mut(idx) {
+                    *o += processed;
                 }
             }
         }

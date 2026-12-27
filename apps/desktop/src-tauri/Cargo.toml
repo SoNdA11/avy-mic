@@ -1,0 +1,34 @@
+[package]
+name = "avy-mic-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "avy_mic_desktop_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "avy-mic-desktop"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+avy-mic-audio-io.workspace = true
+avy-mic-host.workspace = true
+avy-mic-protocol.workspace = true
+avy-mic-voice.workspace = true
+ctrlc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+avy-mic-stream.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "avy-mic-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+avy-mic-protocol.workspace = true
+opusic-c.workspace = true
+thiserror.workspace = true

@@ -4,21 +4,49 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use avy_mic_audio::SampleRate;
 use avy_mic_audio_io::{
     DeviceSelection, MonitorSnapshot, PlaybackConfig, PlaybackInfo, PlaybackSession,
 };
+use avy_mic_codec::{AudioEncoder, Codec, DEFAULT_OPUS_BITRATE};
 use avy_mic_core::{LogLevel, LoggingConfig, init_logging};
-use avy_mic_mixer::{Destination, Mixer, PeakMeter};
+use avy_mic_host::{
+    LiveSettings, PadConfig, Pairing, ReceiveConfig, ReceiveSession, Routing, SINK_NAME,
+    SOURCE_NAME, SessionSnapshot, SoundboardHandle,
+};
+use avy_mic_protocol::ServerMessage;
 use avy_mic_protocol::{FRAMES_PER_BLOCK, SAMPLE_RATE_HZ, SessionToken};
 use avy_mic_soundboard::{Sound, SoundDestination, Soundboard, TriggerMode};
-use avy_mic_stream::{JitterBuffer, ReceiverStats, StreamReceiver, StreamSender};
-use clap::Args;
+use avy_mic_stream::StreamSender;
+use avy_mic_voice::{VoiceProfile, VoiceSettings};
+use clap::{Args, ValueEnum};
 
 use crate::LogLevelArg;
+
+/// Silence after which the receiver is considered gone.
+const SERVER_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Returns a flag that turns false on Ctrl-C or SIGTERM, so sessions end
+/// normally and release the virtual microphone.
+pub fn stop_on_signal() -> Result<Arc<AtomicBool>, ctrlc::Error> {
+    let running = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&running);
+    ctrlc::set_handler(move || flag.store(false, Ordering::Relaxed))?;
+    Ok(running)
+}
+
+fn parse_sound(value: &str) -> Result<(String, PathBuf), String> {
+    match value.split_once('=') {
+        Some((label, path)) if !label.is_empty() && !path.is_empty() => {
+            Ok((label.to_owned(), PathBuf::from(path)))
+        }
+        _ => Err("expected `label=path`".to_owned()),
+    }
+}
 
 /// Generate a random session token for authenticated streaming.
 #[derive(Args)]
@@ -28,27 +56,40 @@ pub struct TokenArgs {
     out: Option<PathBuf>,
 }
 
-/// Receive an authenticated protocol v1 stream and play it locally.
+/// Receive an authenticated protocol v2 stream and play it locally.
 #[derive(Args)]
 pub struct ReceiveArgs {
     /// UDP address to bind; defaults to loopback. Use a LAN address explicitly to accept remote peers
     #[arg(long, default_value = "127.0.0.1:47800")]
     listen: SocketAddr,
-    /// Path to a file containing a 64-character hex session token
+    /// Path to a file containing a 64-character hex session token; without it
+    /// a new token is generated and shown as a pairing code
     #[arg(long)]
-    token_file: PathBuf,
+    token_file: Option<PathBuf>,
+    /// Show the pairing code (it contains the token) even when a token file is used
+    #[arg(long)]
+    pair: bool,
     /// Host to use, for example `pipewire` or `alsa`
     #[arg(long)]
     host: Option<String>,
-    /// Output device identifier (`<host>:<device>`); defaults to the host default output
+    /// Local output device identifier (`<host>:<device>`); defaults to the host default output,
+    /// or disables local monitoring when `--virtual-mic` is set
     #[arg(long)]
     output: Option<String>,
-    /// Ring buffer capacity in blocks
-    #[arg(long, default_value_t = 8)]
-    ring_blocks: u32,
-    /// Silence blocks preloaded before playback starts
+    /// Create a PipeWire virtual microphone (`avy_mic`) and route the processed mix to it
+    #[arg(long)]
+    virtual_mic: bool,
+    /// Maximum adaptive buffer depth in 10 ms blocks
+    #[arg(long, default_value_t = 20)]
+    max_depth_blocks: u32,
+    /// Minimum buffer depth in 10 ms blocks
     #[arg(long, default_value_t = 2)]
-    prefill_blocks: u32,
+    min_depth_blocks: u32,
+    #[command(flatten)]
+    voice: VoiceArgs,
+    /// Add a soundboard pad from an audio file (`label=path`); repeatable
+    #[arg(long = "sound", value_parser = parse_sound)]
+    sounds: Vec<(String, PathBuf)>,
     /// Stop after this many milliseconds instead of running until Ctrl-C
     #[arg(long)]
     duration_ms: Option<u64>,
@@ -60,7 +101,56 @@ pub struct ReceiveArgs {
     log_level: LogLevelArg,
 }
 
-/// Send a generated sine tone as an authenticated protocol v1 stream.
+/// Voice chain options shared by `receive` and `process`.
+#[derive(Args)]
+pub struct VoiceArgs {
+    /// Bypass filtering, noise suppression and dynamics
+    #[arg(long)]
+    no_voice_processing: bool,
+    /// Voice character
+    #[arg(long, value_enum, default_value_t = ProfileArg::Natural)]
+    voice_profile: ProfileArg,
+    /// Keep background noise
+    #[arg(long)]
+    no_noise_suppression: bool,
+    /// Keep the original loudness of speech
+    #[arg(long)]
+    no_auto_gain: bool,
+    /// Manual voice gain in decibels (-24 to 24)
+    #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+    voice_gain_db: f32,
+}
+
+impl VoiceArgs {
+    pub fn settings(&self) -> VoiceSettings {
+        VoiceSettings {
+            enabled: !self.no_voice_processing,
+            profile: match self.voice_profile {
+                ProfileArg::Natural => VoiceProfile::Natural,
+                ProfileArg::Podcast => VoiceProfile::Podcast,
+                ProfileArg::Gaming => VoiceProfile::Gaming,
+            },
+            noise_suppression: !self.no_noise_suppression,
+            auto_gain: !self.no_auto_gain,
+            gain_db: self.voice_gain_db,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ProfileArg {
+    Natural,
+    Podcast,
+    Gaming,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CodecArg {
+    Opus,
+    Pcm,
+}
+
+/// Send a generated sine tone as an authenticated protocol v2 stream.
 #[derive(Args)]
 pub struct SendTestArgs {
     /// Server UDP address
@@ -75,6 +165,12 @@ pub struct SendTestArgs {
     /// Peak level in dBFS (must be zero or negative)
     #[arg(long, default_value_t = -12.0, allow_negative_numbers = true)]
     level_dbfs: f32,
+    /// Audio codec
+    #[arg(long, value_enum, default_value_t = CodecArg::Opus)]
+    codec: CodecArg,
+    /// Simulate the loss of every n-th packet
+    #[arg(long)]
+    drop_every: Option<u64>,
     /// Stop after this many milliseconds instead of running until Ctrl-C
     #[arg(long)]
     duration_ms: Option<u64>,
@@ -145,17 +241,15 @@ pub fn run_soundboard_play(args: SoundboardPlayArgs) -> Result<(), Box<dyn std::
         .collect();
 
     let mut soundboard = Soundboard::new();
-    soundboard
-        .register_sound(Sound {
-            id: "beep".into(),
-            label: "Tone".into(),
-            category: "test".into(),
-            samples,
-            sample_rate: SAMPLE_RATE_HZ,
-            volume: 1.0,
-        })
-        .unwrap();
-    soundboard.add_pad("pad1", "beep").unwrap();
+    soundboard.register_sound(Sound {
+        id: "beep".into(),
+        label: "Tone".into(),
+        category: "test".into(),
+        samples,
+        sample_rate: SAMPLE_RATE_HZ,
+        volume: 1.0,
+    })?;
+    soundboard.add_pad("pad1", "beep")?;
     if args.loop_mode {
         soundboard.set_mode("pad1", TriggerMode::Looping)?;
     }
@@ -172,7 +266,7 @@ pub fn run_soundboard_play(args: SoundboardPlayArgs) -> Result<(), Box<dyn std::
         prefill_blocks: 2,
     };
     let session = PlaybackSession::start(config)?;
-    print_playback_info(session.info());
+    print_playback_info("playback", session.info());
 
     let producer = session.producer();
     let block_frames = args.frames_per_block as usize;
@@ -242,76 +336,73 @@ pub fn run_receive(args: ReceiveArgs) -> Result<(), Box<dyn std::error::Error>> 
         level: LogLevel::from(args.log_level),
     })?;
 
-    let token = read_token_file(&args.token_file)?;
-    let config = PlaybackConfig {
-        host: args.host,
-        output: args
-            .output
-            .map_or(DeviceSelection::Default, DeviceSelection::id),
-        sample_rate: SampleRate::HZ_48K,
-        frames_per_block: FRAMES_PER_BLOCK as u32,
-        ring_blocks: args.ring_blocks,
-        prefill_blocks: args.prefill_blocks,
+    let token = match &args.token_file {
+        Some(path) => read_token_file(path)?,
+        None => SessionToken::generate()?,
     };
-    let session = PlaybackSession::start(config)?;
-    print_playback_info(session.info());
+    let soundboard = SoundboardHandle::with_beep()?;
+    for (index, (label, path)) in args.sounds.iter().enumerate() {
+        let pad = PadConfig {
+            id: format!("sound{}", index + 1),
+            label: label.clone(),
+            gain: 1.0,
+            looping: false,
+        };
+        soundboard.add_file(pad, path)?;
+    }
+    let show_pairing = args.pair || args.token_file.is_none();
+    let running = stop_on_signal()?;
+    let mut session = ReceiveSession::start(ReceiveConfig {
+        listen: args.listen,
+        token: token.clone(),
+        host: args.host,
+        routing: Routing::select(args.virtual_mic, args.output.is_some()),
+        output: args.output,
+        max_depth_blocks: args.max_depth_blocks,
+        min_depth_blocks: args.min_depth_blocks,
+        soundboard,
+        live: LiveSettings {
+            voice: args.voice.settings(),
+            muted: false,
+        },
+    })?;
 
-    let mut receiver = StreamReceiver::bind(args.listen, token)?;
-    println!(
-        "stream: listening on {} (udp protocol v1, {} Hz mono PCM16, {} frames = {:.1} ms per block)",
-        receiver.local_addr()?,
-        SAMPLE_RATE_HZ,
-        FRAMES_PER_BLOCK,
-        block_ms(),
-    );
-
-    let producer = session.producer();
-    let jitter = JitterBuffer::new(args.ring_blocks as usize * FRAMES_PER_BLOCK);
-    let mut mixer = Mixer::new(1);
-    mixer.channel_mut(0).expect("channel 0 exists").destination = Destination::Local;
-    let mut soundboard = Soundboard::new();
-    soundboard
-        .register_sound(Sound {
-            id: "beep".into(),
-            label: "Beep".into(),
-            category: "test".into(),
-            samples: vec![0.5f32; FRAMES_PER_BLOCK],
-            sample_rate: SAMPLE_RATE_HZ,
-            volume: 1.0,
-        })
-        .unwrap();
-    soundboard.add_pad("pad1", "beep").unwrap();
-    soundboard
-        .set_destination("pad1", SoundDestination::Local)
-        .unwrap();
-    let soundboard = Arc::new(Mutex::new(soundboard));
-    let soundboard_cb = soundboard.clone();
-    receiver.set_control_handler(move |message| {
-        let mut sb = soundboard_cb.lock().unwrap();
-        match message.action {
-            avy_mic_protocol::CONTROL_PLAY => {
-                let _ = sb.play(&message.pad_id);
+    let info = session.info();
+    if let Some(playback) = &info.local_playback {
+        print_playback_info("playback", playback);
+    }
+    if let Some(playback) = &info.virtual_mic_playback {
+        println!("virtual microphone: sink={SINK_NAME} source={SOURCE_NAME}");
+        print_playback_info("virtual-mic", playback);
+    }
+    println!("stream: listening on {} (udp protocol v2)", info.listen);
+    if show_pairing {
+        match Pairing::new(info.listen, &token) {
+            Some(pairing) => {
+                if let Some(code) = pairing.qr_text() {
+                    println!("{code}");
+                }
+                println!("pairing link (contains the token): {}", pairing.uri);
             }
-            avy_mic_protocol::CONTROL_STOP => {
-                let _ = sb.stop(&message.pad_id);
-            }
-            avy_mic_protocol::CONTROL_STOP_ALL => {
-                sb.stop_all();
-            }
-            _ => {}
+            None => println!(
+                "token: {} (listening on loopback only; use --listen 0.0.0.0:{} for a phone)",
+                token.to_hex(),
+                info.listen.port()
+            ),
         }
-    });
+    }
+
     let started = Instant::now();
     let interval = Duration::from_millis(args.stats_interval_ms);
     let mut next_report = interval;
     let deadline = args.duration_ms.map(Duration::from_millis);
 
-    loop {
+    while running.load(Ordering::Relaxed) {
         let elapsed = started.elapsed();
-        if let Some(deadline) = deadline {
-            if elapsed >= deadline {
-                break;
-            }
+        if let Some(deadline) = deadline
+            && elapsed >= deadline
+        {
+            break;
         }
 
         let mut poll_timeout = Duration::from_millis(5);
@@ -323,52 +414,16 @@ pub fn run_receive(args: ReceiveArgs) -> Result<(), Box<dyn std::error::Error>> 
             poll_timeout = poll_timeout.min(remaining);
         }
 
-        if let Some(block) = receiver.poll(poll_timeout)? {
-            for &s in &block.samples {
-                let _ = jitter.push(s);
-            }
-            while jitter.len() >= FRAMES_PER_BLOCK {
-                let mut net_buf = [0.0f32; FRAMES_PER_BLOCK];
-                for slot in &mut net_buf {
-                    *slot = jitter.pop().unwrap_or(0.0);
-                }
-                let sound_mix = {
-                    let mut sb = soundboard.lock().unwrap();
-                    sb.mix_block(FRAMES_PER_BLOCK)
-                };
-                // Sum network audio + soundboard local output into the playback buffer.
-                let mut local_out = [0.0f32; FRAMES_PER_BLOCK];
-                let mut _vm_out = [0.0f32; FRAMES_PER_BLOCK];
-                mixer.mix(&[&net_buf], &mut _vm_out, &mut local_out);
-                for (out, &snd) in local_out.iter_mut().zip(sound_mix.local.iter()) {
-                    *out = (*out + snd).clamp(-1.0, 1.0);
-                }
-                let _ = producer.push_block(&local_out);
-            }
-        }
+        session.step(poll_timeout)?;
 
         let elapsed = started.elapsed();
         if !interval.is_zero() && elapsed >= next_report {
-            print_stream_stats(
-                "stats",
-                elapsed,
-                &session.snapshot(),
-                &receiver.stats(),
-                mixer.virtual_mic_meter(),
-                mixer.local_meter(),
-            );
+            print_stream_stats("stats", elapsed, &session.snapshot());
             next_report = next_report.saturating_add(interval);
         }
     }
 
-    print_stream_stats(
-        "final",
-        started.elapsed(),
-        &session.snapshot(),
-        &receiver.stats(),
-        mixer.virtual_mic_meter(),
-        mixer.local_meter(),
-    );
+    print_stream_stats("final", started.elapsed(), &session.snapshot());
     Ok(())
 }
 
@@ -395,18 +450,20 @@ pub fn run_send_test(args: SendTestArgs) -> Result<(), Box<dyn std::error::Error
     let timeout = Duration::from_millis(args.handshake_timeout_ms);
     let mut sender = StreamSender::connect(args.peer, token, timeout, Duration::from_millis(200))?;
     println!(
-        "sender: connected to {} from {} (udp protocol v1, {} Hz mono PCM16, {} frames = {:.1} ms per block)",
+        "sender: connected to {} from {} (udp protocol v2)",
         sender.peer(),
         sender.local_addr()?,
-        SAMPLE_RATE_HZ,
-        FRAMES_PER_BLOCK,
-        block_ms(),
     );
     println!(
         "sender: tone={:.2} Hz level={:.2} dBFS",
         args.tone_hz, args.level_dbfs
     );
 
+    let codec = match args.codec {
+        CodecArg::Opus => Codec::Opus,
+        CodecArg::Pcm => Codec::Pcm16,
+    };
+    let mut encoder = AudioEncoder::new(codec, DEFAULT_OPUS_BITRATE)?;
     let level = 10.0_f32.powf(args.level_dbfs / 20.0);
     let phase_step = args.tone_hz / SAMPLE_RATE_HZ as f32;
     let block_duration =
@@ -419,8 +476,9 @@ pub fn run_send_test(args: SendTestArgs) -> Result<(), Box<dyn std::error::Error
     let mut phase = 0.0_f32;
     let mut blocks_sent = 0_u64;
     let mut last_sequence = 0_u64;
+    let running = stop_on_signal()?;
 
-    loop {
+    while running.load(Ordering::Relaxed) {
         let elapsed = started.elapsed();
         if let Some(deadline) = deadline {
             if elapsed >= deadline {
@@ -443,8 +501,24 @@ pub fn run_send_test(args: SendTestArgs) -> Result<(), Box<dyn std::error::Error
                 phase -= 1.0;
             }
         }
-        last_sequence = sender.send_block(&samples)?;
+        let payload = encoder.encode(&samples)?;
         blocks_sent += 1;
+        if args
+            .drop_every
+            .is_some_and(|every| blocks_sent.is_multiple_of(every))
+        {
+            sender.skip_audio();
+        } else {
+            last_sequence = sender.send_audio(encoder.codec_id(), &payload)?;
+        }
+        if let Some(ServerMessage::Status { loss_permille, .. }) =
+            sender.poll(Duration::from_millis(1))?
+        {
+            encoder.set_expected_loss(u8::try_from(loss_permille / 10).unwrap_or(100))?;
+        }
+        if sender.silence() > SERVER_TIMEOUT {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the receiver stopped").into());
+        }
         next_send_elapsed = next_send_elapsed.saturating_add(block_duration);
 
         let elapsed = started.elapsed();
@@ -516,14 +590,10 @@ fn invalid_input(message: &'static str) -> Box<dyn std::error::Error> {
     Box::new(io::Error::new(io::ErrorKind::InvalidInput, message))
 }
 
-fn block_ms() -> f64 {
-    FRAMES_PER_BLOCK as f64 * 1_000.0 / f64::from(SAMPLE_RATE_HZ)
-}
-
-fn print_playback_info(info: &PlaybackInfo) {
+fn print_playback_info(label: &str, info: &PlaybackInfo) {
     let rate = info.sample_rate.get();
     println!(
-        "playback: host={} output={} \"{}\" ({} ch {}) rate={} Hz block={} frames ring={} frames ({:.1} ms) prefill={} frames ({:.1} ms)",
+        "{label}: host={} output={} \"{}\" ({} ch {}) rate={} Hz block={} frames ring={} frames ({:.1} ms) prefill={} frames ({:.1} ms)",
         info.host,
         info.output_device,
         info.output_device_name,
@@ -538,30 +608,10 @@ fn print_playback_info(info: &PlaybackInfo) {
     );
 }
 
-fn print_stream_stats(
-    label: &str,
-    elapsed: Duration,
-    snapshot: &MonitorSnapshot,
-    stats: &ReceiverStats,
-    virtual_mic_peak: PeakMeter,
-    local_peak: PeakMeter,
-) {
+fn format_output_stats(label: &str, snapshot: &MonitorSnapshot, field_prefix: &str) -> String {
     let output = &snapshot.output;
-    println!(
-        "{label} t={:.2}s rx[datagrams={} hello={} accepted={} handshake_fail={} audio_pkts={} frames={} auth_fail={} replay={} invalid={} unauthorized={} lost={} seq={} ctrl_pkts={} ctrl_actions={}] out[cb={} frames={} played={} underrun={} clipped={} blk={}..{} peak={:.2}dBFS rms={:.2}dBFS cb_avg={:.3}ms cb_max={:.3}ms] pushed={} dropped={} buffered={} frames ({:.2} ms) stream_errors={} mixer_vm={:.2}dBFS mixer_local={:.2}dBFS]",
-        elapsed.as_secs_f64(),
-        stats.datagrams,
-        stats.handshake_packets,
-        stats.handshakes_accepted,
-        stats.handshake_failures,
-        stats.audio_packets,
-        stats.audio_frames,
-        stats.auth_failures,
-        stats.replay_dropped,
-        stats.invalid_packets,
-        stats.unauthorized_peer_packets,
-        stats.lost_packets,
-        stats.last_sequence,
+    format!(
+        " {label}[cb={} frames={} played={} underrun={} clipped={} blk={}..{} peak={:.2}dBFS rms={:.2}dBFS cb_avg={:.3}ms cb_max={:.3}ms] {field_prefix}pushed={} {field_prefix}dropped={} {field_prefix}buffered={} frames ({:.2} ms) {field_prefix}stream_errors={}",
         output.callbacks,
         output.output_frames,
         output.played_frames,
@@ -578,10 +628,64 @@ fn print_stream_stats(
         snapshot.buffered_frames,
         snapshot.buffered_latency.as_secs_f64() * 1_000.0,
         snapshot.stream_errors,
-        stats.control_packets,
+    )
+}
+
+fn print_stream_stats(label: &str, elapsed: Duration, snapshot: &SessionSnapshot) {
+    let stats = &snapshot.receiver;
+    let jitter = &snapshot.jitter;
+    let outputs = match (&snapshot.virtual_mic, &snapshot.local) {
+        (Some(virtual_mic), Some(local)) => format!(
+            "{}{}",
+            format_output_stats("vm_out", virtual_mic, "vm_"),
+            format_output_stats("local_out", local, "local_")
+        ),
+        (Some(virtual_mic), None) => format_output_stats("out", virtual_mic, ""),
+        (None, Some(local)) => format_output_stats("out", local, ""),
+        (None, None) => String::new(),
+    };
+    println!(
+        "{label} t={:.2}s rx[peer={} datagrams={} hello={} accepted={} handshake_fail={} rate_limited={} replays={} retransmits={} busy={} audio_pkts={} audio_bytes={} auth_fail={} replay={} invalid={} unauthorized={} lost={} seq={} epoch={} stream={} sid={} ctrl_actions={} send_fail={}] jb[buf={} target={} spread={:.1}ms reordered={} dropped={} concealed={} recoverable={} skipped={} trimmed={} underruns={}] latency={:.1}ms{} voice={:.1}dBFS",
+        elapsed.as_secs_f64(),
+        stats
+            .peer
+            .map_or_else(|| "none".to_owned(), |peer| peer.to_string()),
+        stats.datagrams,
+        stats.handshake_packets,
+        stats.handshakes_accepted,
+        stats.handshake_failures,
+        stats.handshake_rate_limited,
+        stats.handshake_replays,
+        stats.handshake_retransmits,
+        stats.handshake_busy,
+        stats.audio_packets,
+        stats.audio_bytes,
+        stats.auth_failures,
+        stats.replay_dropped,
+        stats.invalid_packets,
+        stats.unauthorized_peer_packets,
+        stats.lost_packets,
+        stats.last_sequence,
+        stats.session_epoch,
+        stats.stream_epoch,
+        stats
+            .session_id
+            .map_or_else(|| "none".to_owned(), |id| id.to_string()),
         stats.control_actions,
-        virtual_mic_peak.peak_dbfs,
-        local_peak.peak_dbfs,
+        stats.send_failures,
+        jitter.buffered_blocks,
+        jitter.target_blocks,
+        jitter.arrival_jitter_us as f64 / 1_000.0,
+        jitter.reordered_blocks,
+        jitter.dropped_blocks,
+        jitter.concealed_blocks,
+        jitter.recoverable_blocks,
+        jitter.skipped_blocks,
+        jitter.trimmed_blocks,
+        jitter.underruns,
+        snapshot.buffered_ms,
+        outputs,
+        snapshot.voice_meter.peak_dbfs,
     );
 }
 

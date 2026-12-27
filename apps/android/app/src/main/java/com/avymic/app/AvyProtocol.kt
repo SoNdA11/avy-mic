@@ -1,182 +1,300 @@
 package com.avymic.app
 
+import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.security.AlgorithmParameters
+import java.security.GeneralSecurityException
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 class AvyProtocolException(message: String) : Exception(message)
 
-/** Protocol v1 primitives mirroring crates/avy-mic-protocol and docs/protocol-v1.md. */
+/** Protocol v2 primitives mirroring crates/avy-mic-protocol and docs/protocol-v2.md. */
 object AvyProtocol {
-    const val VERSION = 1
+    const val VERSION = 2
     const val SAMPLE_RATE_HZ = 48_000
     const val FRAMES_PER_BLOCK = 480
-    const val PCM_BLOCK_BYTES = FRAMES_PER_BLOCK * 2
     const val TOKEN_LEN = 32
-    const val CLIENT_NONCE_LEN = 16
-    const val SERVER_NONCE_LEN = 16
+    const val NONCE_LEN = 16
+    const val PUBLIC_KEY_LEN = 65
     const val MAC_LEN = 32
+    const val COMMON_HEADER_LEN = 6
+    const val HELLO_PACKET_LEN = COMMON_HEADER_LEN + NONCE_LEN + PUBLIC_KEY_LEN + MAC_LEN
+    const val ACCEPT_PACKET_LEN = COMMON_HEADER_LEN + 2 * NONCE_LEN + PUBLIC_KEY_LEN + MAC_LEN
+    const val SEALED_HEADER_LEN = 16
+    const val TAG_LEN = 16
+    const val MAX_PACKET_LEN = SEALED_HEADER_LEN + 1024 + TAG_LEN
+    const val MAX_PAD_ID_BYTES = 64
 
-    const val HELLO_PACKET_LEN = 4 + 1 + 1 + CLIENT_NONCE_LEN + MAC_LEN
-    const val ACCEPT_PACKET_LEN = 4 + 1 + 1 + CLIENT_NONCE_LEN + SERVER_NONCE_LEN + MAC_LEN
-    const val AUDIO_HEADER_LEN = 18
-    const val AUDIO_PACKET_LEN = AUDIO_HEADER_LEN + PCM_BLOCK_BYTES + 16
+    const val PACKET_HELLO = 1
+    const val PACKET_ACCEPT = 2
+    const val PACKET_AUDIO = 3
+    const val PACKET_CONTROL = 4
+    const val PACKET_SERVER = 5
 
-    private const val PACKET_HELLO = 1
-    private const val PACKET_ACCEPT = 2
-    private const val PACKET_AUDIO = 3
-    private const val CODEC_PCM16 = 0
+    const val CODEC_PCM16 = 0
+    const val CODEC_OPUS = 1
 
-    private val MAGIC = byteArrayOf(
-        'A'.code.toByte(),
-        'V'.code.toByte(),
-        'Y'.code.toByte(),
-        'M'.code.toByte(),
-    )
-    private val HELLO_LABEL = "avy-mic/v1/hello".toByteArray(Charsets.US_ASCII)
-    private val ACCEPT_LABEL = "avy-mic/v1/accept".toByteArray(Charsets.US_ASCII)
-    private val AUTH_SALT = "avy-mic/v1/auth-salt".toByteArray(Charsets.US_ASCII)
-    private val AUTH_INFO = "avy-mic/v1/auth-key".toByteArray(Charsets.US_ASCII)
-    private val SESSION_SALT = "avy-mic/v1/session-salt".toByteArray(Charsets.US_ASCII)
-    private val SESSION_ROOT_INFO = "avy-mic/v1/session-root".toByteArray(Charsets.US_ASCII)
-    private val DIRECTION_SALT = "avy-mic/v1/direction-salt".toByteArray(Charsets.US_ASCII)
-    private val CLIENT_TO_SERVER_INFO = "avy-mic/v1/client-to-server".toByteArray(Charsets.US_ASCII)
+    const val CONTROL_PLAY = 1
+    const val CONTROL_STOP = 2
+    const val CONTROL_STOP_ALL = 3
+
+    private val MAGIC = "AVYM".toByteArray(Charsets.US_ASCII)
+    internal val HELLO_LABEL = label("hello")
+    internal val ACCEPT_LABEL = label("accept")
+
+    private fun label(name: String) = "avy-mic/v2/$name".toByteArray(Charsets.US_ASCII)
 
     fun parseToken(text: String): ByteArray {
         val trimmed = text.trim()
         if (trimmed.length != TOKEN_LEN * 2) {
-            throw AvyProtocolException("session token must be 64 hexadecimal characters")
+            throw AvyProtocolException("Token must have 64 hexadecimal characters")
         }
-        val bytes = ByteArray(TOKEN_LEN)
-        for (index in bytes.indices) {
+        return ByteArray(TOKEN_LEN) { index ->
             val high = Character.digit(trimmed[index * 2], 16)
             val low = Character.digit(trimmed[index * 2 + 1], 16)
             if (high < 0 || low < 0) {
-                throw AvyProtocolException("session token contains non-hexadecimal characters")
+                throw AvyProtocolException("Token contains non-hexadecimal characters")
             }
-            bytes[index] = ((high shl 4) or low).toByte()
+            ((high shl 4) or low).toByte()
         }
-        return bytes
     }
 
-    private fun hmacSha256(key: ByteArray, vararg parts: ByteArray): ByteArray {
+    /** Returns the packet type, or null when the packet is not protocol v2. */
+    fun packetType(packet: ByteArray): Int? {
+        if (packet.size < COMMON_HEADER_LEN || packet[4].toInt() != VERSION) return null
+        if (MAGIC.indices.any { packet[it] != MAGIC[it] }) return null
+        return packet[5].toInt()
+    }
+
+    internal fun commonHeader(type: Int): ByteArray =
+        MAGIC + byteArrayOf(VERSION.toByte(), type.toByte())
+
+    internal fun hmac(key: ByteArray, vararg parts: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
-        for (part in parts) {
-            mac.update(part)
-        }
+        parts.forEach(mac::update)
         return mac.doFinal()
     }
 
-    /** HKDF-SHA256 extract + expand to 32 bytes. */
-    private fun hkdf32(salt: ByteArray, ikm: ByteArray, info: ByteArray): ByteArray {
-        val prk = hmacSha256(salt, ikm)
-        return hmacSha256(prk, info, byteArrayOf(1))
-    }
+    /** HKDF-SHA256 expansion to exactly one 32-byte block. */
+    private fun expand(prk: ByteArray, info: ByteArray) = hmac(prk, info, byteArrayOf(1))
 
-    private fun deriveAuthKey(token: ByteArray): ByteArray = hkdf32(AUTH_SALT, token, AUTH_INFO)
+    internal fun deriveAuthKey(token: ByteArray): ByteArray =
+        expand(hmac(label("auth-salt"), token), label("auth-key"))
 
-    private fun deriveClientToServerKey(
+    class SessionKeys(val clientToServer: ByteArray, val serverToClient: ByteArray)
+
+    internal fun deriveSessionKeys(
+        sharedSecret: ByteArray,
         token: ByteArray,
-        clientNonce: ByteArray,
-        serverNonce: ByteArray,
-    ): ByteArray {
-        val root = hkdf32(SESSION_SALT, token, SESSION_ROOT_INFO + clientNonce + serverNonce)
-        return hkdf32(DIRECTION_SALT, root, CLIENT_TO_SERVER_INFO)
+        helloBody: ByteArray,
+        acceptBody: ByteArray,
+    ): SessionKeys {
+        val transcript = MessageDigest.getInstance("SHA-256").run {
+            update(helloBody)
+            digest(acceptBody)
+        }
+        val prk = hmac(label("session-salt"), sharedSecret, token)
+        return SessionKeys(
+            expand(prk, label("client-to-server") + transcript),
+            expand(prk, label("server-to-client") + transcript),
+        )
+    }
+}
+
+/** P-256 key agreement with uncompressed SEC1 public keys. */
+internal object P256 {
+    private const val FIELD_LEN = 32
+
+    private val params: ECParameterSpec = AlgorithmParameters.getInstance("EC").run {
+        init(ECGenParameterSpec("secp256r1"))
+        getParameterSpec(ECParameterSpec::class.java)
     }
 
-    private fun writeLongBigEndian(target: ByteArray, offset: Int, value: Long) {
-        for (index in 0 until 8) {
-            target[offset + index] = (value ushr (56 - 8 * index)).toByte()
-        }
+    fun generate(): KeyPair = KeyPairGenerator.getInstance("EC").run {
+        initialize(ECGenParameterSpec("secp256r1"))
+        generateKeyPair()
     }
 
-    private fun regionEquals(left: ByteArray, leftOffset: Int, right: ByteArray): Boolean {
-        if (left.size < leftOffset + right.size) return false
-        for (index in right.indices) {
-            if (left[leftOffset + index] != right[index]) return false
-        }
-        return true
+    fun encode(key: KeyPair): ByteArray {
+        val point = (key.public as ECPublicKey).w
+        return byteArrayOf(4) + fixed(point.affineX) + fixed(point.affineY)
     }
 
-    class ClientHandshake(private val token: ByteArray) {
-        private val random = SecureRandom()
-        val clientNonce: ByteArray = ByteArray(CLIENT_NONCE_LEN).also { random.nextBytes(it) }
-        private val authKey: ByteArray = deriveAuthKey(token)
-
-        fun helloPacket(): ByteArray {
-            val packet = ByteArray(HELLO_PACKET_LEN)
-            System.arraycopy(MAGIC, 0, packet, 0, MAGIC.size)
-            packet[4] = VERSION.toByte()
-            packet[5] = PACKET_HELLO.toByte()
-            System.arraycopy(clientNonce, 0, packet, 6, CLIENT_NONCE_LEN)
-            val tag = hmacSha256(authKey, HELLO_LABEL, clientNonce)
-            System.arraycopy(tag, 0, packet, 6 + CLIENT_NONCE_LEN, MAC_LEN)
-            return packet
+    fun sharedSecret(own: KeyPair, peer: ByteArray): ByteArray {
+        val x = BigInteger(1, peer.copyOfRange(1, 1 + FIELD_LEN))
+        val y = BigInteger(1, peer.copyOfRange(1 + FIELD_LEN, 1 + 2 * FIELD_LEN))
+        if (peer[0].toInt() != 4 || !isOnCurve(x, y)) {
+            throw AvyProtocolException("Desktop sent an invalid key")
         }
-
-        /** Validates the accept packet and returns the AES-256-GCM media key. */
-        fun accept(packet: ByteArray, length: Int): ByteArray {
-            if (length != ACCEPT_PACKET_LEN) {
-                throw AvyProtocolException("unexpected accept packet length")
-            }
-            if (!regionEquals(packet, 0, MAGIC)) throw AvyProtocolException("bad magic")
-            if ((packet[4].toInt() and 0xFF) != VERSION) {
-                throw AvyProtocolException("unsupported protocol version")
-            }
-            if ((packet[5].toInt() and 0xFF) != PACKET_ACCEPT) {
-                throw AvyProtocolException("unexpected packet type")
-            }
-            val clientNonceOffset = 6
-            val serverNonceOffset = clientNonceOffset + CLIENT_NONCE_LEN
-            val tagOffset = serverNonceOffset + SERVER_NONCE_LEN
-            val echoedNonce = packet.copyOfRange(clientNonceOffset, serverNonceOffset)
-            if (!MessageDigest.isEqual(echoedNonce, clientNonce)) {
-                throw AvyProtocolException("client nonce does not match hello")
-            }
-            val serverNonce = packet.copyOfRange(serverNonceOffset, tagOffset)
-            val receivedTag = packet.copyOfRange(tagOffset, tagOffset + MAC_LEN)
-            val expectedTag = hmacSha256(authKey, ACCEPT_LABEL, clientNonce, serverNonce)
-            if (!MessageDigest.isEqual(expectedTag, receivedTag)) {
-                throw AvyProtocolException("accept authentication failed")
-            }
-            return deriveClientToServerKey(token, clientNonce, serverNonce)
+        val key = KeyFactory.getInstance("EC")
+            .generatePublic(ECPublicKeySpec(ECPoint(x, y), params))
+        return KeyAgreement.getInstance("ECDH").run {
+            init(own.private)
+            doPhase(key, true)
+            generateSecret()
         }
     }
 
-    class AudioSealer(key: ByteArray) {
-        private val keySpec = SecretKeySpec(key, "AES")
-        private val cipher: Cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        private val header = ByteArray(AUDIO_HEADER_LEN).also { header ->
-            System.arraycopy(MAGIC, 0, header, 0, MAGIC.size)
-            header[4] = VERSION.toByte()
-            header[5] = PACKET_AUDIO.toByte()
-            header[6] = CODEC_PCM16.toByte()
-            header[7] = 0
-            header[16] = ((PCM_BLOCK_BYTES ushr 8) and 0xFF).toByte()
-            header[17] = (PCM_BLOCK_BYTES and 0xFF).toByte()
-        }
-        private val nonce = ByteArray(12)
+    /** Not every JCA provider validates imported points. */
+    private fun isOnCurve(x: BigInteger, y: BigInteger): Boolean {
+        val p = (params.curve.field as java.security.spec.ECFieldFp).p
+        if (x >= p || y >= p) return false
+        val right = x.pow(3).add(params.curve.a.multiply(x)).add(params.curve.b).mod(p)
+        return y.pow(2).mod(p) == right
+    }
 
-        /** Encrypts one 960-byte PCM16 block into a 994-byte audio datagram. */
-        fun seal(sequence: Long, pcm: ByteArray): ByteArray {
-            if (sequence <= 0L) throw AvyProtocolException("audio sequence must be positive")
-            if (pcm.size != PCM_BLOCK_BYTES) {
-                throw AvyProtocolException("PCM block must be $PCM_BLOCK_BYTES bytes")
+    private fun fixed(value: BigInteger): ByteArray {
+        val bytes = value.toByteArray()
+        val start = maxOf(0, bytes.size - FIELD_LEN)
+        val result = ByteArray(FIELD_LEN)
+        bytes.copyInto(result, FIELD_LEN - (bytes.size - start), start)
+        return result
+    }
+}
+
+/** One handshake attempt; retransmissions must resend [hello] unchanged. */
+class ClientHandshake(private val token: ByteArray) {
+    private val authKey = AvyProtocol.deriveAuthKey(token)
+    private val keyPair = P256.generate()
+    private val clientNonce = ByteArray(AvyProtocol.NONCE_LEN).also { SecureRandom().nextBytes(it) }
+    private val helloBody =
+        AvyProtocol.commonHeader(AvyProtocol.PACKET_HELLO) + clientNonce + P256.encode(keyPair)
+    val hello: ByteArray =
+        helloBody + AvyProtocol.hmac(authKey, AvyProtocol.HELLO_LABEL, helloBody)
+
+    /** Validates the accept packet and returns the client side of the channel. */
+    fun accept(packet: ByteArray): SecureChannel {
+        if (packet.size != AvyProtocol.ACCEPT_PACKET_LEN ||
+            AvyProtocol.packetType(packet) != AvyProtocol.PACKET_ACCEPT
+        ) {
+            throw AvyProtocolException("Desktop sent an invalid handshake")
+        }
+        val body = packet.copyOf(packet.size - AvyProtocol.MAC_LEN)
+        val tag = packet.copyOfRange(body.size, packet.size)
+        val expected = AvyProtocol.hmac(authKey, AvyProtocol.ACCEPT_LABEL, helloBody, body)
+        if (!MessageDigest.isEqual(tag, expected)) {
+            throw AvyProtocolException("Desktop could not be authenticated")
+        }
+        val serverKey = body.copyOfRange(body.size - AvyProtocol.PUBLIC_KEY_LEN, body.size)
+        val keys = AvyProtocol.deriveSessionKeys(
+            P256.sharedSecret(keyPair, serverKey),
+            token,
+            helloBody,
+            body,
+        )
+        return SecureChannel(seal = keys.clientToServer, open = keys.serverToClient)
+    }
+}
+
+/** Decrypted packet contents. */
+class OpenedPacket(val type: Int, val kind: Int, val sequence: Long, val payload: ByteArray)
+
+/** Sealed packets of one session. Thread-safe. */
+class SecureChannel(seal: ByteArray, open: ByteArray) {
+    private val sealKey = SecretKeySpec(seal, "AES")
+    private val openKey = SecretKeySpec(open, "AES")
+    private val sealCipher = Cipher.getInstance(TRANSFORMATION)
+    private val openCipher = Cipher.getInstance(TRANSFORMATION)
+    private val highestOpened = HashMap<Int, Long>()
+
+    /** Never call twice with the same type and sequence but different data. */
+    fun seal(type: Int, kind: Int, sequence: Long, payload: ByteArray): ByteArray {
+        val header = AvyProtocol.commonHeader(type) + byteArrayOf(kind.toByte(), 0) +
+            ByteBuffer.allocate(8).putLong(sequence).array()
+        return synchronized(sealCipher) {
+            sealCipher.init(Cipher.ENCRYPT_MODE, sealKey, parameters(type, sequence))
+            sealCipher.updateAAD(header)
+            header + sealCipher.doFinal(payload)
+        }
+    }
+
+    /**
+     * Returns null for packets that are malformed, forged or older than the
+     * newest accepted packet of the same type.
+     */
+    fun open(packet: ByteArray): OpenedPacket? {
+        val type = AvyProtocol.packetType(packet) ?: return null
+        if (packet.size < AvyProtocol.SEALED_HEADER_LEN + AvyProtocol.TAG_LEN) return null
+        val sequence = ByteBuffer.wrap(packet, 8, 8).long
+        synchronized(openCipher) {
+            if (sequence <= (highestOpened[type] ?: 0L)) return null
+            val payload = try {
+                openCipher.init(Cipher.DECRYPT_MODE, openKey, parameters(type, sequence))
+                openCipher.updateAAD(packet, 0, AvyProtocol.SEALED_HEADER_LEN)
+                openCipher.doFinal(
+                    packet,
+                    AvyProtocol.SEALED_HEADER_LEN,
+                    packet.size - AvyProtocol.SEALED_HEADER_LEN,
+                )
+            } catch (_: AEADBadTagException) {
+                return null
+            } catch (_: GeneralSecurityException) {
+                return null
             }
-            writeLongBigEndian(header, 8, sequence)
-            nonce.fill(0)
-            writeLongBigEndian(nonce, 4, sequence)
-            cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(128, nonce))
-            cipher.updateAAD(header)
-            val ciphertext = cipher.doFinal(pcm)
-            val packet = ByteArray(AUDIO_HEADER_LEN + ciphertext.size)
-            System.arraycopy(header, 0, packet, 0, AUDIO_HEADER_LEN)
-            System.arraycopy(ciphertext, 0, packet, AUDIO_HEADER_LEN, ciphertext.size)
-            return packet
+            highestOpened[type] = sequence
+            return OpenedPacket(type, packet[6].toInt(), sequence, payload)
+        }
+    }
+
+    private fun parameters(type: Int, sequence: Long) = GCMParameterSpec(
+        AvyProtocol.TAG_LEN * 8,
+        ByteBuffer.allocate(12).putInt(type).putLong(sequence).array(),
+    )
+
+    private companion object {
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+    }
+}
+
+data class Pad(val id: String, val label: String)
+
+/** Messages on the encrypted desktop-to-phone channel. */
+sealed interface ServerMessage {
+    data class Status(val highestSequence: Long, val lossPermille: Int) : ServerMessage
+    data class ControlAck(val sequence: Long) : ServerMessage
+    data class Pads(val pads: List<Pad>) : ServerMessage
+
+    companion object {
+        /** Returns null for unknown or malformed messages. */
+        fun decode(kind: Int, payload: ByteArray): ServerMessage? {
+            val buffer = ByteBuffer.wrap(payload)
+            return when {
+                kind == 1 && payload.size == 10 ->
+                    Status(buffer.long, buffer.short.toInt() and 0xFFFF)
+                kind == 2 && payload.size == 8 -> ControlAck(buffer.long)
+                kind == 3 -> decodePads(buffer)
+                else -> null
+            }
+        }
+
+        private fun decodePads(buffer: ByteBuffer): Pads? {
+            fun field(): String? {
+                if (!buffer.hasRemaining()) return null
+                val length = buffer.get().toInt() and 0xFF
+                if (length > buffer.remaining()) return null
+                return String(ByteArray(length).also { buffer.get(it) }, Charsets.UTF_8)
+            }
+            val pads = mutableListOf<Pad>()
+            while (buffer.hasRemaining()) {
+                pads += Pad(field() ?: return null, field() ?: return null)
+            }
+            return Pads(pads)
         }
     }
 }

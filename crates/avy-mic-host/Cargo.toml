@@ -1,0 +1,20 @@
+[package]
+name = "avy-mic-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+avy-mic-audio.workspace = true
+avy-mic-audio-io.workspace = true
+avy-mic-codec.workspace = true
+avy-mic-mixer.workspace = true
+avy-mic-protocol.workspace = true
+avy-mic-soundboard.workspace = true
+avy-mic-stream.workspace = true
+avy-mic-voice.workspace = true
+qrcode.workspace = true
+thiserror.workspace = true

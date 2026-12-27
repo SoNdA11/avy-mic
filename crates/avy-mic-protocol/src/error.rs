@@ -17,9 +17,12 @@ pub enum ProtocolError {
     /// Packet authentication failed.
     #[error("packet authentication failed")]
     AuthenticationFailed,
-    /// A packet sequence number was replayed or is outside the replay window.
+    /// An authentic packet was replayed or is outside the replay window.
     #[error("packet sequence was replayed or is too old")]
-    ReplayedPacket,
+    ReplayedPacket {
+        /// Sequence number of the rejected packet.
+        sequence: u64,
+    },
     /// Key material could not be derived.
     #[error("key derivation failed")]
     KeyDerivation,

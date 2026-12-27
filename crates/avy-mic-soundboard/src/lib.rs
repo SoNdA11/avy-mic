@@ -2,6 +2,10 @@
 
 #![deny(missing_docs)]
 
+mod decode;
+
+pub use decode::{MAX_SOUND_SECONDS, decode_sound};
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -57,6 +61,14 @@ pub enum SoundboardError {
     /// Sound already registered.
     #[error("sound already registered: {0}")]
     SoundAlreadyExists(String),
+    /// A sound file could not be read or decoded.
+    #[error("cannot load sound `{path}`: {reason}")]
+    Decode {
+        /// Path of the rejected file.
+        path: String,
+        /// Human-readable cause.
+        reason: String,
+    },
 }
 
 /// Playback state for a single pad.
@@ -150,6 +162,18 @@ impl Soundboard {
         Ok(())
     }
 
+    /// Remove a pad together with its sound when no other pad uses it.
+    pub fn remove_pad(&mut self, pad_id: &str) {
+        if let Some(removed) = self.pads.remove(pad_id)
+            && !self
+                .pads
+                .values()
+                .any(|pad| pad.sound_id == removed.sound_id)
+        {
+            self.sounds.remove(&removed.sound_id);
+        }
+    }
+
     /// Set the trigger mode of a pad.
     pub fn set_mode(&mut self, pad_id: &str, mode: TriggerMode) -> Result<(), SoundboardError> {
         let pad = self
@@ -195,13 +219,11 @@ impl Soundboard {
             .pads
             .get_mut(pad_id)
             .ok_or_else(|| SoundboardError::SoundNotFound(pad_id.to_string()))?;
-        let sound = self
-            .sounds
-            .get(&pad.sound_id)
-            .ok_or_else(|| SoundboardError::SoundNotFound(pad.sound_id.clone()))?;
+        if !self.sounds.contains_key(&pad.sound_id) {
+            return Err(SoundboardError::SoundNotFound(pad.sound_id.clone()));
+        }
         pad.cursor.store(0, Ordering::Relaxed);
         pad.state = PadState::Playing;
-        let _ = (sound, pad.mode);
         Ok(())
     }
 
@@ -264,38 +286,22 @@ impl Soundboard {
                 SoundDestination::Local | SoundDestination::Both
             );
             let mut cursor = pad.cursor.load(Ordering::Relaxed) as usize;
-            let remaining = sound.samples.len().saturating_sub(cursor);
-            let take = remaining.min(block_frames);
-            for i in 0..take {
-                let s = sound.samples[cursor + i] * total_gain;
+            for frame in 0..block_frames {
+                if cursor >= sound.samples.len() {
+                    cursor = 0;
+                    if pad.mode != TriggerMode::Looping || sound.samples.is_empty() {
+                        pad.state = PadState::Stopped;
+                        break;
+                    }
+                }
+                let sample = sound.samples[cursor] * total_gain;
                 if route_virtual {
-                    virtual_mic[i] += s;
+                    virtual_mic[frame] += sample;
                 }
                 if route_local {
-                    local[i] += s;
+                    local[frame] += sample;
                 }
-            }
-            cursor += take;
-            let reached_end = cursor >= sound.samples.len();
-            match pad.mode {
-                TriggerMode::OneShot => {
-                    if reached_end {
-                        pad.state = PadState::Stopped;
-                        cursor = 0;
-                    }
-                }
-                TriggerMode::HoldToPlay => {
-                    // Held externally via release(); keep playing otherwise.
-                    if reached_end {
-                        pad.state = PadState::Stopped;
-                        cursor = 0;
-                    }
-                }
-                TriggerMode::Looping => {
-                    if reached_end {
-                        cursor = 0;
-                    }
-                }
+                cursor += 1;
             }
             pad.cursor.store(cursor as u64, Ordering::Relaxed);
         }
@@ -397,6 +403,29 @@ mod tests {
         let mix = sb.mix_block(50);
         assert!(mix.virtual_mic.iter().any(|&s| s != 0.0));
         assert!(mix.local.iter().any(|&s| s != 0.0));
+    }
+
+    #[test]
+    fn looping_pads_have_no_gap_and_removed_pads_are_silent() {
+        let mut sb = Soundboard::new();
+        sb.register_sound(Sound {
+            id: "dc".into(),
+            label: "DC".into(),
+            category: "test".into(),
+            samples: vec![0.5; 7],
+            sample_rate: 48000,
+            volume: 1.0,
+        })
+        .unwrap();
+        sb.add_pad("loop", "dc").unwrap();
+        sb.set_mode("loop", TriggerMode::Looping).unwrap();
+        sb.play("loop").unwrap();
+        for _ in 0..3 {
+            assert!(sb.mix_block(50).local.iter().all(|&s| s == 0.5));
+        }
+        sb.remove_pad("loop");
+        assert_eq!((sb.pad_count(), sb.sound_count()), (0, 0));
+        assert!(sb.mix_block(50).local.iter().all(|&s| s == 0.0));
     }
 
     #[test]

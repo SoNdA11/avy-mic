@@ -2,4 +2,5 @@
 .kotlin/
 build/
 app/build/
+.cxx/
 local.properties

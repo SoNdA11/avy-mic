@@ -1,143 +1,114 @@
 # avy-mic
 
-avy-mic is a cross-platform, low-latency wireless microphone and real-time
-voice platform: an Android phone streams microphone audio to a Linux or Windows
-desktop, where the engine applies voice processing, mixing, soundboard playback
-and routing to a virtual microphone or local outputs.
+Use an Android phone as a wireless microphone for a Linux computer. The phone
+streams encrypted audio over the local network; the computer cleans up the
+voice, mixes in soundboard pads and exposes the result as a virtual microphone
+for calls, games and recorders.
 
-## Status
+- Opus with forward error correction (or uncompressed PCM) in 10 ms packets
+- Adaptive buffering that follows the network and compensates clock drift
+- Noise suppression, automatic loudness and voice profiles
+- Soundboard, also controlled from the phone
+- Pairing by QR code; mutual authentication, AES-256-GCM and forward secrecy
 
-Phase 3 (network streaming proof of concept): authenticated protocol v1 streams
-fixed 10 ms mono 48 kHz PCM16 blocks over UDP with a 256-bit pre-shared token,
-HMAC-SHA256 handshake, HKDF-SHA256 key derivation, AES-256-GCM audio and a
-replay window. The CLI can generate tokens, receive/play streams and send a test
-tone; an Android Jetpack Compose app captures microphone audio with
-`AudioRecord` and streams it to the desktop. A physical Android device and real
-network jitter are not yet validated (emulator input was near-silence). See
-[docs/ROADMAP.md](docs/ROADMAP.md),
-[docs/development/phase3-streaming.md](docs/development/phase3-streaming.md) and
-[ADR 0005](docs/decisions/0005-threat-model.md).
-
-## Repository layout
-
-```text
-apps/
-  cli/              `avy-mic` diagnostics, monitor and stream commands
-  android/          Kotlin + Jetpack Compose Android capture app
-crates/
-  avy-mic-audio/    Shared validated audio format contracts
-  avy-mic-audio-io/ CPAL device enumeration, monitor and playback sessions
-  avy-mic-core/     Configuration, typed errors and logging setup
-  avy-mic-protocol/ Protocol v1 framing, crypto, PCM16 and replay window
-  avy-mic-stream/   Blocking UDP receiver/sender sessions
-docs/               Project context, roadmap, ADRs, protocol spec and validation
-.github/            CI workflow (Rust checks, audit and Android debug build)
-```
-
-## Requirements
-
-- Rust 1.85 or newer (edition 2024, resolver 3). CI runs on stable Rust.
-- Linux build dependencies: `pkg-config`, `clang`, `libclang-dev`,
-  `libasound2-dev`, `libpipewire-0.3-dev`, `libspa-0.2-dev` (Debian/Ubuntu
-  names). PipeWire is the primary Linux host; ALSA is the fallback.
-- Android build: JDK 21, Android SDK platform 36 and build-tools 36.1.0
-  (`ANDROID_HOME` or `ANDROID_SDK_ROOT`), plus the Gradle wrapper 8.14.3.
-- Windows is not validated yet; Android has been built and emulator-tested only.
+Linux and Android are supported. The [Windows port](docs/windows.md) has not
+started.
 
 ## Usage
 
-### Local audio
+1. Start the desktop application and press **Start listening**.
+2. Press **Show code**. In the Android app tap **Scan pairing code**, then
+   **Start**.
+3. Select **avy-mic** as the microphone in your application.
+
+Phone and computer must reach each other over the network. If the phone reports
+that the desktop is unreachable, allow incoming UDP port 47800 in the firewall,
+for example with nftables:
 
 ```sh
-cargo run --release -p avy-mic-cli -- devices
-cargo run --release -p avy-mic-cli -- devices --host alsa
-cargo run --release -p avy-mic-cli -- monitor \
-  --host pipewire \
-  --input pipewire:alsa_input.platform-snd_aloop.0.analog-stereo \
-  --output pipewire:alsa_output.platform-snd_aloop.0.analog-stereo \
-  --gain-db -6 \
-  --duration-ms 2000 \
-  --stats-interval-ms 500
+sudo nft add rule inet filter input ip saddr 192.168.1.0/24 udp dport 47800 accept
 ```
 
-Without `--duration-ms`, `monitor` runs until interrupted. `--help` lists all
-options.
+The pairing code contains the session token. It changes whenever the desktop
+application is restarted and is never stored.
 
-### Authenticated streaming
-
-Generate a 64-character hex session token once and write it to a new file with
-mode 0600 (do not commit or share the token file):
+### Command line
 
 ```sh
-cargo run --release -p avy-mic-cli -- token --out /tmp/avy.token
+avy-mic receive --listen 0.0.0.0:47800 --virtual-mic   # prints a pairing code
+avy-mic receive --help                                 # voice, buffering, sounds
+avy-mic process --input in.wav --output out.wav        # voice chain on a file
+avy-mic devices
+avy-mic monitor                                        # local input to output
+avy-mic token --out session.token
+avy-mic send-test --peer 127.0.0.1:47800 --token-file session.token
 ```
 
-Start a receiver on loopback (default listen address is `127.0.0.1:47800`) and
-play to an explicit output device:
+`receive` listens on loopback unless `--listen` says otherwise.
+
+## Building
+
+Requirements:
+
+- Rust 1.88+, CMake, a C compiler, `pkg-config`, `clang`
+- Debian/Ubuntu packages: `libclang-dev libasound2-dev libpipewire-0.3-dev
+  libspa-0.2-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev
+  librsvg2-dev`
+- Node.js 22+ for the desktop interface
+- JDK 21, Android SDK platform 36, build-tools 36.1.0, NDK 27.0.12077973 and
+  CMake 3.22.1 for the Android app
+- At runtime: PipeWire with `pipewire-pulse`, and `pactl`
+
+`scripts/install-linux.sh` builds the desktop application and adds it to the
+application menu of the current user. Individual steps:
 
 ```sh
-cargo run --release -p avy-mic-cli -- receive \
-  --listen 127.0.0.1:47800 \
-  --token-file /tmp/avy.token \
-  --host pipewire \
-  --output pipewire:alsa_output.platform-snd_aloop.0.analog-stereo \
-  --duration-ms 3000
-```
+cargo build --release -p avy-mic-cli
 
-Send a 1 kHz test tone from another terminal:
+cd apps/desktop && npm ci && npx tauri build --bundles deb,rpm
 
-```sh
-cargo run --release -p avy-mic-cli -- send-test \
-  --peer 127.0.0.1:47800 \
-  --token-file /tmp/avy.token \
-  --tone-hz 1000 --level-dbfs -12 --duration-ms 2000
-```
-
-To accept a phone or emulator, bind a reachable interface explicitly, for
-example `--listen 0.0.0.0:47800` (or a specific LAN address). The receiver
-requires UDP port 47800 (or the chosen port) and rejects peers without the
-token. There is no default unauthenticated remote endpoint.
-
-### Android app
-
-Build the debug APK:
-
-```sh
-cd apps/android
-JAVA_HOME=/path/to/jdk21 ANDROID_HOME=/path/to/Android/Sdk ./gradlew :app:assembleDebug
+cd apps/android && ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
-
-In the app, enter the desktop host address (for the Android emulator, `10.0.2.2`
-maps to the host loopback), the UDP port, and the matching session token, grant
-the microphone permission and press Start. Capture runs in the foreground while
-the activity is visible; the token and derived keys stay in memory only and the
-field is masked. For a physical device use the desktop's LAN IP and start the
-receiver with `--listen 0.0.0.0:47800` (or the LAN address).
 
 ## Development
 
 ```sh
-cargo check --workspace --all-targets --locked
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
-cargo +1.85.0 check --workspace --all-targets --locked
 cargo audit
+cd apps/desktop && npm run typecheck && npm test && npm run build
+cd apps/android && ./gradlew testDebugUnitTest connectedDebugAndroidTest
+```
+
+The desktop crate embeds the built interface, so run `npm run build` once before
+building the workspace.
+
+```text
+apps/cli                 command line application
+apps/desktop             Tauri 2 application (React, Rust backend in src-tauri)
+apps/android             Kotlin/Compose application, libopus through JNI
+crates/avy-mic-audio     formats and resampling
+crates/avy-mic-audio-io  devices, capture and playback (CPAL)
+crates/avy-mic-codec     Opus and PCM
+crates/avy-mic-core      configuration and logging
+crates/avy-mic-host      receive session, routing, virtual microphone, pairing
+crates/avy-mic-mixer     channel mixing and meters
+crates/avy-mic-protocol  packet formats and cryptography
+crates/avy-mic-soundboard  sound decoding and pads
+crates/avy-mic-stream    UDP sessions and jitter buffer
+crates/avy-mic-voice     voice processing
 ```
 
 ## Documentation
 
-- [AGENTS.md](AGENTS.md): engineering rules and constraints
-- [docs/PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md): current state and next task
-- [docs/ROADMAP.md](docs/ROADMAP.md): milestones, blockers and acceptance criteria
-- [docs/protocol-v1.md](docs/protocol-v1.md): wire format and key schedule
-- [docs/decisions/](docs/decisions/): architecture decision records (0003–0005
-  cover transport, codec and threat model)
-- [docs/development/phase2-local-audio.md](docs/development/phase2-local-audio.md):
-  Phase 2 hardware validation
-- [docs/development/phase3-streaming.md](docs/development/phase3-streaming.md):
-  Phase 3 loopback and Android emulator validation
+- [Project context](docs/PROJECT_CONTEXT.md) and [roadmap](docs/ROADMAP.md)
+- [Windows port plan](docs/windows.md)
+- [Protocol v2](docs/protocol-v2.md)
+- [Architecture decisions](docs/decisions/)
+- [Validation records](docs/development/)
+- [Engineering rules](AGENTS.md)
 
 ## License
 

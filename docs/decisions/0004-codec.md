@@ -1,6 +1,6 @@
 # ADR 0004: Audio codec and block format
 
-- Status: Accepted
+- Status: Superseded by ADR 0010 (PCM16 remains as an option)
 - Date: 2026-12-24
 
 ## Context
@@ -51,12 +51,10 @@ Option 2 was selected.
 - Protocol messages are fixed-size and bounded: malformed lengths, wrong
   codec, non-zero reserved fields, zero sequence numbers and bad magic/version
   are rejected without allocation proportional to attacker input.
-- Sequence numbers start at 1 and increase by 1 per 10 ms block. Missing or
-  reordered blocks are not retransmitted or concealed; playback simply plays
-  whatever authenticated blocks arrive and inserts silence on underrun. A
-  future codec/transport milestone may add Opus, jitter buffering and packet
-  loss concealment, and the codec byte in the header leaves room for new codec
-  identifiers.
+- Sequence numbers start at 1 and increase by 1 per 10 ms block. Phases 3–4
+  did not retransmit or conceal missing blocks. Phase 11 adds receive-side
+  reordering, an adaptive jitter buffer and simple block-repeat PLC in ADR
+  0008; FEC, Opus and other codec identifiers remain future work.
 - There is no resampling in protocol v1: both endpoints must provide 48 kHz mono
   audio, matching the engine default.
 
@@ -72,5 +70,6 @@ Option 2 was selected.
   multi-client use.
 - 16-bit quantization limits dynamic range to about 96 dB and clips signals
   beyond full scale. Engine float blocks are clamped before encoding.
-- No forward error correction, no jitter buffer and no packet loss concealment
-  in this milestone; network jitter can cause underruns and dropped frames.
+- No forward error correction and no Opus-grade packet loss concealment;
+  Phase 11's simple repeated-block PLC and adaptive jitter buffer are specified
+  in ADR 0008, while network jitter can still exceed the configured ring budget.

@@ -2,9 +2,12 @@
 resolver = "3"
 members = [
     "apps/cli",
+    "apps/desktop/src-tauri",
     "crates/avy-mic-audio",
     "crates/avy-mic-audio-io",
+    "crates/avy-mic-codec",
     "crates/avy-mic-core",
+    "crates/avy-mic-host",
     "crates/avy-mic-protocol",
     "crates/avy-mic-stream",
     "crates/avy-mic-voice",
@@ -15,7 +18,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -23,7 +26,9 @@ unsafe_code = "deny"
 [workspace.dependencies]
 avy-mic-audio = { path = "crates/avy-mic-audio" }
 avy-mic-audio-io = { path = "crates/avy-mic-audio-io" }
+avy-mic-codec = { path = "crates/avy-mic-codec" }
 avy-mic-core = { path = "crates/avy-mic-core" }
+avy-mic-host = { path = "crates/avy-mic-host" }
 avy-mic-protocol = { path = "crates/avy-mic-protocol" }
 avy-mic-stream = { path = "crates/avy-mic-stream" }
 avy-mic-voice = { path = "crates/avy-mic-voice" }
@@ -33,13 +38,22 @@ aes-gcm = "0.10"
 clap = { version = "4", features = ["derive"] }
 cpal = { version = "0.18", features = ["pipewire"] }
 crossbeam-queue = "0.3"
+ctrlc = { version = "3", features = ["termination"] }
 getrandom = "0.2"
 hex = "0.4"
 hkdf = "0.12"
 hmac = "0.12"
+nnnoiseless = { version = "0.5", default-features = false }
+opusic-c = "1.6"
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "getrandom"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "mp3", "flac", "ogg", "vorbis", "isomp4", "aac"] }
+tauri = "2"
+tauri-build = "2"
+tauri-plugin-dialog = "2"
 thiserror = "2"
 toml = "1"
 tracing = "0.1"
